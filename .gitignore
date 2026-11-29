@@ -1,0 +1,5 @@
+node_modules/
+.env*
+# full remote control of your emulator: never commit
+bridge/.token
+.DS_Store

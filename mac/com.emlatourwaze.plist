@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Starts the bridge + watchdog at login and keeps them alive.
+     The watchdog is what actually recovers the emulator, so it is the thing that must
+     never die; KeepAlive restarts it if it does. Edit WorkingDirectory if you cloned
+     the repo somewhere other than ~/EmlatourWaze. -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.emlatourwaze</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>-lc</string>
+        <!-- caffeinate keeps the Mac awake; the watchdog boots the emulator and the bridge -->
+        <string>caffeinate -dimsu node watchdog.mjs</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>/Users/REPLACE_ME/EmlatourWaze/bridge</string>
+
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+
+    <key>StandardOutPath</key>
+    <string>/tmp/emlatourwaze.log</string>
+    <key>StandardErrorPath</key>
+    <string>/tmp/emlatourwaze.err</string>
+</dict>
+</plist>

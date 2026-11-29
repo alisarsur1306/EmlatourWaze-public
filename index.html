@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EmlatourWaze — Car Browser Test</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background:#0b0f14; color:#e5edf5; font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; padding:20px; }
+  h1 { font-size:24px; margin-bottom:4px; }
+  .sub { color:#7d92a8; font-size:14px; word-break:break-all; margin-bottom:14px; }
+  .warn { background:#3b2f13; color:#fbbf24; border-radius:12px; padding:12px 16px; font-size:16px; margin-bottom:14px; }
+  #start { width:100%; height:76px; font-size:26px; font-weight:700; color:#fff; background:#16a34a; border:0; border-radius:16px; margin-bottom:16px; cursor:pointer; }
+  #start:disabled { background:#1f2a37; color:#64748b; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(330px,1fr)); gap:14px; }
+  .tile { background:#151b23; border-radius:16px; padding:16px; }
+  .tile h2 { font-size:17px; letter-spacing:.08em; color:#9db2c7; display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; }
+  .badge { font-size:15px; font-weight:700; padding:6px 14px; border-radius:999px; background:#334155; color:#cbd5e1; }
+  .badge.pass { background:#16a34a; color:#fff; }
+  .badge.fail { background:#dc2626; color:#fff; }
+  .row { display:flex; justify-content:space-between; padding:5px 0; border-bottom:1px solid #1f2a37; font-size:17px; }
+  .row:last-child { border-bottom:0; }
+  .row .k { color:#7d92a8; }
+  .row .v { font-weight:700; font-variant-numeric:tabular-nums; }
+  video { width:100%; border-radius:10px; background:#000; margin-bottom:10px; }
+  .btns { display:flex; gap:10px; margin-top:12px; }
+  .btns button { flex:1; height:60px; font-size:19px; font-weight:700; border:0; border-radius:12px; cursor:pointer; }
+  #audYes { background:#16a34a; color:#fff; }
+  #audNo { background:#dc2626; color:#fff; }
+  #log { background:#0f141b; border-radius:12px; margin-top:14px; padding:12px; font-size:13px; line-height:1.5; color:#8aa3bb; white-space:pre-wrap; word-break:break-all; max-height:220px; overflow-y:auto; font-family:Consolas,monospace; }
+  canvas { display:none; }
+</style>
+</head>
+<body>
+  <h1>🚗 EmlatourWaze — Car Browser Test</h1>
+  <div class="sub" id="ua">…</div>
+  <div class="warn">1️⃣ Run once while <b>PARKED</b>. 2️⃣ Run again <b>WHILE DRIVING</b> (passenger operates!). Both GPS and VIDEO must stay green in motion.</div>
+
+  <button id="start">▶ START TESTS</button>
+
+  <div class="grid">
+    <div class="tile">
+      <h2>GPS FROM CAR <span class="badge" id="gpsStatus">WAIT</span></h2>
+      <div class="row"><span class="k">Latitude</span><span class="v" id="lat">—</span></div>
+      <div class="row"><span class="k">Longitude</span><span class="v" id="lon">—</span></div>
+      <div class="row"><span class="k">Accuracy</span><span class="v" id="acc">—</span></div>
+      <div class="row"><span class="k">Speed</span><span class="v" id="speed">—</span></div>
+      <div class="row"><span class="k">Heading</span><span class="v" id="heading">—</span></div>
+      <div class="row"><span class="k">Updates</span><span class="v" id="updates">0</span></div>
+      <div class="row"><span class="k">Last fix</span><span class="v" id="age">—</span></div>
+    </div>
+
+    <div class="tile">
+      <h2>WEBRTC VIDEO <span class="badge" id="vidStatus">WAIT</span></h2>
+      <video id="vid" autoplay playsinline></video>
+      <div class="row"><span class="k">Connection</span><span class="v" id="rtcState">—</span></div>
+      <div class="row"><span class="k">Video codec</span><span class="v" id="codec">—</span></div>
+      <div class="row"><span class="k">H264 capable</span><span class="v" id="h264">—</span></div>
+      <div class="row"><span class="k">Frames shown</span><span class="v" id="frames">0</span></div>
+    </div>
+
+    <div class="tile">
+      <h2>WEBRTC AUDIO <span class="badge" id="audStatus">WAIT</span></h2>
+      <p style="font-size:18px;line-height:1.5">After starting, a <b>two-tone beep</b> plays every 2.5&nbsp;seconds <i>through the WebRTC stream</i>. Turn the car volume up.</p>
+      <div class="btns">
+        <button id="audYes">🔊 I HEAR IT</button>
+        <button id="audNo">🔇 NO SOUND</button>
+      </div>
+    </div>
+  </div>
+
+  <pre id="log"></pre>
+  <canvas id="cv" width="640" height="360"></canvas>
+
+<script>
+var $ = function(id){ return document.getElementById(id); };
+function log(m){
+  var el = $('log');
+  el.textContent += '[' + new Date().toTimeString().slice(0,8) + '] ' + m + '\n';
+  el.scrollTop = el.scrollHeight;
+}
+function setStatus(id, cls, text){
+  var b = $(id); b.className = 'badge' + (cls ? ' ' + cls : ''); b.textContent = text;
+}
+
+var m = navigator.userAgent.match(/Chrome\/(\d+)/);
+$('ua').textContent = (m ? 'Chromium ' + m[1] + ' — ' : '') + navigator.userAgent;
+
+var started = false;
+$('start').addEventListener('click', function(){
+  if (started) return;
+  started = true;
+  $('start').disabled = true;
+  $('start').textContent = 'TESTS RUNNING…';
+  log('tests started');
+  startGPS();
+  try { startRTC(); } catch(e){ setStatus('vidStatus','fail','SETUP FAIL'); log('RTC exception: ' + e); }
+});
+
+/* ---------- GPS ---------- */
+var fixes = 0, lastFix = 0;
+function startGPS(){
+  if (!navigator.geolocation){ setStatus('gpsStatus','fail','NO API'); log('geolocation API missing'); return; }
+  navigator.geolocation.watchPosition(function(p){
+    fixes++;
+    lastFix = Date.now();
+    var c = p.coords;
+    $('lat').textContent = c.latitude.toFixed(6);
+    $('lon').textContent = c.longitude.toFixed(6);
+    $('acc').textContent = Math.round(c.accuracy) + ' m';
+    $('speed').textContent = (c.speed === null || isNaN(c.speed)) ? '—' : (c.speed * 3.6).toFixed(1) + ' km/h';
+    $('heading').textContent = (c.heading === null || isNaN(c.heading)) ? '—' : Math.round(c.heading) + '°';
+    $('updates').textContent = fixes;
+    if (fixes === 1) log('first GPS fix: ' + c.latitude.toFixed(5) + ',' + c.longitude.toFixed(5) + ' ±' + Math.round(c.accuracy) + 'm');
+    if (fixes >= 3) setStatus('gpsStatus','pass','PASS'); else setStatus('gpsStatus','', fixes + '/3');
+  }, function(e){
+    setStatus('gpsStatus','fail','ERR ' + e.code);
+    log('GPS error ' + e.code + ': ' + e.message + (e.code === 1 ? ' (location permission denied — tap Allow when the car asks)' : ''));
+  }, { enableHighAccuracy:true, maximumAge:0, timeout:20000 });
+  setInterval(function(){
+    $('age').textContent = lastFix ? ((Date.now() - lastFix) / 1000).toFixed(1) + 's ago' : '—';
+  }, 500);
+}
+
+/* ---------- WebRTC loopback: canvas video + beep audio through a real peer connection ---------- */
+function startRTC(){
+  // animated source so frames visibly advance
+  var cv = $('cv'), ctx = cv.getContext('2d'), n = 0;
+  // setInterval, not rAF: rAF suspends when the page is hidden/throttled and the stream would freeze
+  function draw(){
+    n++;
+    ctx.fillStyle = '#000'; ctx.fillRect(0,0,640,360);
+    ctx.fillStyle = '#22c55e'; ctx.font = 'bold 110px monospace';
+    ctx.fillText(String(n), 40, 150);
+    ctx.fillStyle = '#e5edf5'; ctx.font = '42px monospace';
+    ctx.fillText(new Date().toTimeString().slice(0,8), 40, 230);
+    ctx.fillStyle = '#3b82f6';
+    ctx.fillRect((Date.now()/4) % 740 - 50, 280, 60, 60);
+  }
+  draw();
+  setInterval(draw, 66);
+
+  var AC = window.AudioContext || window.webkitAudioContext;
+  var actx = new AC(); actx.resume();
+  var dest = actx.createMediaStreamDestination();
+  function beep(freq, delayS, dur){
+    var o = actx.createOscillator(), g = actx.createGain();
+    o.type = 'sine'; o.frequency.value = freq;
+    var t = actx.currentTime + delayS;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.6, t + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g); g.connect(dest);           // audio goes ONLY into the WebRTC track
+    o.start(t); o.stop(t + dur + 0.05);
+  }
+  setInterval(function(){ beep(880, 0, 0.18); beep(587, 0.25, 0.18); }, 2500);
+  beep(880, 0, 0.18); beep(587, 0.25, 0.18);
+
+  var pc1 = new RTCPeerConnection(), pc2 = new RTCPeerConnection();
+  pc1.onicecandidate = function(e){ if (e.candidate) pc2.addIceCandidate(e.candidate).catch(function(er){ log('ice→pc2: ' + er); }); };
+  pc2.onicecandidate = function(e){ if (e.candidate) pc1.addIceCandidate(e.candidate).catch(function(er){ log('ice→pc1: ' + er); }); };
+
+  var ms = new MediaStream();
+  ms.addTrack(cv.captureStream(15).getVideoTracks()[0]);
+  ms.addTrack(dest.stream.getAudioTracks()[0]);
+  ms.getTracks().forEach(function(t){ pc1.addTrack(t, ms); });
+
+  // prefer H264 — that's what the real scrcpy/redroid rig will send
+  try {
+    if (window.RTCRtpSender && RTCRtpSender.getCapabilities){
+      var codecs = RTCRtpSender.getCapabilities('video').codecs;
+      var h264 = codecs.filter(function(c){ return /H264/i.test(c.mimeType); });
+      $('h264').textContent = h264.length ? 'yes' : 'NO';
+      var tr = pc1.getTransceivers().filter(function(t){ return t.sender && t.sender.track && t.sender.track.kind === 'video'; })[0];
+      if (h264.length && tr && tr.setCodecPreferences){
+        tr.setCodecPreferences(h264.concat(codecs.filter(function(c){ return !/H264/i.test(c.mimeType); })));
+      }
+    } else { $('h264').textContent = '? (old API)'; }
+  } catch(e){ log('codec preference failed (harmless): ' + e); }
+
+  var vid = $('vid');
+  pc2.ontrack = function(e){
+    if (e.streams && e.streams[0] && vid.srcObject !== e.streams[0]){
+      vid.srcObject = e.streams[0];
+      vid.muted = false; vid.volume = 1;
+      vid.play().then(function(){ log('video playing, unmuted'); })
+                .catch(function(er){ log('autoplay blocked: ' + er + ' — TAP THE VIDEO'); });
+    }
+  };
+  vid.addEventListener('click', function(){ vid.muted = false; vid.play(); });
+
+  pc1.onconnectionstatechange = function(){
+    $('rtcState').textContent = pc1.connectionState;
+    log('rtc: ' + pc1.connectionState);
+    if (pc1.connectionState === 'connected'){
+      var tries = 0;
+      var codecTimer = setInterval(function(){
+        if ($('codec').textContent !== '—' && $('codec').textContent !== '?') { clearInterval(codecTimer); return; }
+        if (++tries > 10) { clearInterval(codecTimer); return; }
+        readCodec();
+      }, 2000);
+    }
+  };
+  setTimeout(function(){
+    if (pc1.connectionState !== 'connected'){ setStatus('vidStatus','fail','NO CONNECT'); log('WebRTC failed to connect within 12s'); }
+  }, 12000);
+
+  pc1.createOffer()
+    .then(function(o){ return pc1.setLocalDescription(o); })
+    .then(function(){ return pc2.setRemoteDescription(pc1.localDescription); })
+    .then(function(){ return pc2.createAnswer(); })
+    .then(function(a){ return pc2.setLocalDescription(a); })
+    .then(function(){ return pc1.setRemoteDescription(pc2.localDescription); })
+    .then(function(){ log('SDP exchange done'); })
+    .catch(function(e){ setStatus('vidStatus','fail','SDP FAIL'); log('SDP failed: ' + e); });
+
+  function readCodec(){
+    pc2.getStats(null).then(function(stats){
+      var codec = '?';
+      stats.forEach(function(r){
+        if (r.type === 'inbound-rtp' && (r.kind === 'video' || r.mediaType === 'video') && r.codecId){
+          var c = stats.get(r.codecId); if (c && c.mimeType) codec = c.mimeType.replace('video/','');
+        }
+      });
+      $('codec').textContent = codec;
+      log('negotiated video codec: ' + codec);
+    });
+  }
+
+  // count decoded frames — PASS when they keep advancing
+  var fc = 0;
+  if ('requestVideoFrameCallback' in HTMLVideoElement.prototype){
+    var cb = function(){ fc++; $('frames').textContent = fc; if (fc === 30) setStatus('vidStatus','pass','PASS'); vid.requestVideoFrameCallback(cb); };
+    vid.requestVideoFrameCallback(cb);
+  } else {
+    var lastT = 0;
+    setInterval(function(){
+      if (vid.currentTime > lastT){
+        fc += Math.max(1, Math.round((vid.currentTime - lastT) * 15));
+        lastT = vid.currentTime;
+        $('frames').textContent = '~' + fc;
+        if (fc > 30) setStatus('vidStatus','pass','PASS');
+      }
+    }, 500);
+  }
+}
+
+$('audYes').addEventListener('click', function(){ setStatus('audStatus','pass','PASS'); log('user confirmed: audio heard'); });
+$('audNo').addEventListener('click', function(){ setStatus('audStatus','fail','FAIL'); log('user reported: no audio'); });
+</script>
+</body>
+</html>

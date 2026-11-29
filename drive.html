@@ -1,0 +1,1529 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Waze — Car</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; background: #0b0f14; overflow: hidden; color: #e5edf5;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  /* column layout: canvas fills remaining height; #backBar sits under the stream when video is on */
+  body { display: flex; flex-direction: column; }
+  #screen { flex: 1 1 auto; min-height: 0; width: 100%; object-fit: contain; touch-action: none; }
+  /* Always-visible BACK strip under the stream (outside the 🔧 sheet). Drivers who open a Waze
+     sub-screen need one-tap exit without hunting the recovery menu. */
+  #backBar { display: none; flex: 0 0 auto; width: 100%; background: #0b1220;
+    border-top: 1px solid #ffffff1a; }
+  #backBtn { display: block; width: 100%; height: 56px; border: 0; border-radius: 0;
+    background: #1e293b; color: #fff; font-size: 18px; font-weight: 700;
+    -webkit-tap-highlight-color: transparent; }
+  #backBtn:active { background: #334155; }
+  #backBtn .sub { display: inline; font-size: 13px; font-weight: 400; color: #94a3b8;
+    margin-right: 10px; }
+  #hud { position: fixed; top: 0; left: 0; right: 0; display: flex; gap: 8px; flex-wrap: wrap;
+    padding: 8px 12px; font-size: 14px; background: linear-gradient(#000c, #0000); }
+  .pill { background: #ffffff1f; border-radius: 999px; padding: 4px 12px; font-variant-numeric: tabular-nums; }
+  .pill.bad { background: #dc2626; } .pill.ok { background: #16a34a; }
+  /* Floating recovery control. Bottom-RIGHT: at Tesla landscape widths the portrait stream is
+     pillarboxed, so this sits on dead letterbox space and costs zero map pixels; bottom-left
+     stays free for the dev sound button and Waze's own speed bubble. Translucent so it reads
+     as furniture, big enough (52px) to hit in a moving car. */
+  /* Float above #backBar (56px) so 🔧 never covers BACK. */
+  #fixBtn { position: fixed; right: 14px; bottom: 70px; z-index: 40; width: 52px; height: 52px;
+    border: 1px solid #ffffff2e; border-radius: 50%; background: rgba(16,21,28,.62); color: #fff;
+    font-size: 22px; cursor: pointer; box-shadow: 0 2px 10px rgba(0,0,0,.4);
+    -webkit-tap-highlight-color: transparent; }
+  #fixBtn:active { background: rgba(16,21,28,.9); }
+  #fixSheet { position: fixed; right: 14px; bottom: 136px; z-index: 50; display: flex;
+    flex-direction: column; gap: 10px; padding: 14px; min-width: 280px; max-width: 92vw;
+    background: #10151cf2; border: 1px solid #ffffff24; border-radius: 18px;
+    box-shadow: 0 6px 24px #000a; }
+  #fixSheet button { border: 0; border-radius: 12px; color: #fff; font-weight: 700;
+    -webkit-tap-highlight-color: transparent; }
+  #fixSheet button:active { filter: brightness(1.35); }
+  #fixWaze { min-height: 64px; font-size: 19px; background: #1d4ed8; padding: 10px 14px; }
+  #fixWaze.confirm { background: #b91c1c; }
+  #fixWaze .sub, #muteBtn .sub { display: block; font-size: 13px; font-weight: 400; color: #cbd5e1; margin-top: 3px; }
+  #muteBtn { min-height: 56px; font-size: 17px; background: #334155; padding: 10px 14px; }
+  #fixClose { height: 48px; font-size: 16px; background: #ffffff1f; }
+  /* transient volume confirmation — appears for 2.5s after a portal change, never permanent
+     chrome (this page's rule: the map owns every pixel) */
+  #volToast { display: none; position: fixed; bottom: 140px; left: 50%; transform: translateX(-50%);
+    z-index: 45; background: #10151cf2; border: 1px solid #ffffff24; color: #fff; font-size: 18px;
+    font-weight: 700; padding: 10px 20px; border-radius: 999px; pointer-events: none;
+    direction: rtl; white-space: nowrap; box-shadow: 0 2px 12px #0008; }
+  #devRow { display: flex; gap: 6px; }
+  #devRow button { height: 48px; font-size: 15px; background: #ffffff26; padding: 0 12px; }
+  #devRow #sendText { flex: 0 0 52px; }
+  #devRow input { flex: 1; height: 48px; font-size: 16px; color: #e5edf5; background: #ffffff14;
+    border: 1px solid #ffffff2e; border-radius: 12px; padding: 0 12px; min-width: 0; }
+
+  /* stale-position banner: a frozen map that LOOKS live is the dangerous state — this is the
+     driver-facing admission that Waze's position is old, with the age counting up. */
+  #stale { display: none; position: fixed; top: 10px; left: 50%; transform: translateX(-50%);
+    z-index: 30; background: #b45309ee; color: #fff; font-size: 16px; font-weight: 700;
+    padding: 8px 18px; border-radius: 999px; direction: rtl; white-space: nowrap;
+    box-shadow: 0 2px 12px #0008; pointer-events: none; font-variant-numeric: tabular-nums; }
+  #stale.long { background: #b91c1cee; }
+  /* the permission message is a sentence, not a counter — it must wrap instead of running off
+     the edge of a narrow car screen the way the nowrap age banner safely can. */
+  #stale.wrap { white-space: normal; max-width: 92vw; text-align: center; line-height: 1.35; }
+
+  /* idle-reclaim prompt: a device held by a parked car is a device a real driver cannot have.
+     Deliberately NOT a full-screen modal — it sits at the bottom so the map (and the road ahead
+     on it) stays visible, and it never blocks a tap meant for Waze. */
+  #idle { display: none; position: fixed; left: 50%; bottom: 74px; transform: translateX(-50%);
+    z-index: 40; background: #0f172aee; color: #e5edf5; border: 1px solid #334155;
+    border-radius: 16px; padding: 14px 18px; direction: rtl; text-align: center;
+    box-shadow: 0 4px 20px #000a; max-width: 92vw; }
+  #idle .q { font-size: 19px; font-weight: 700; margin-bottom: 2px; }
+  #idle .sub { font-size: 13px; color: #94a3b8; margin-bottom: 10px; }
+  #idle button { font-size: 17px; font-weight: 700; padding: 12px 30px; border-radius: 12px;
+    background: #2563eb; color: #fff; border: 0; min-width: 160px; }
+
+  /* splash: what a driver sees while the bridge connects — instead of the diagnostics page */
+  #splash { display: none; flex: 1 1 auto; min-height: 0; flex-direction: column;
+    align-items: center; justify-content: center; gap: 14px; text-align: center; padding: 20px; }
+  #splash .logo { font-size: 64px; }
+  #splash .big { font-size: 28px; font-weight: 700; }
+  #splash .hint { font-size: 17px; color: #7d92a8; }
+  #splash.err .big { color: #fca5a5; }
+
+  /* GPS-only mode */
+  #gpsOnly { display: none; flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 62px 16px 24px; }
+  #gpsOnly h1 { font-size: 21px; margin-bottom: 4px; }
+  #gpsOnly .sub { color: #7d92a8; font-size: 14px; margin-bottom: 14px; }
+  #start { width: 100%; height: 76px; font-size: 24px; font-weight: 700; color: #fff;
+    background: #16a34a; border: 0; border-radius: 16px; margin-bottom: 16px; }
+  #start:disabled { background: #1f2a37; color: #64748b; }
+  .card { background: #151b23; border-radius: 16px; padding: 16px; margin-bottom: 14px; }
+  .big { font-size: 34px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -.5px; }
+  .lbl { color: #7d92a8; font-size: 13px; text-transform: uppercase; letter-spacing: .08em; margin-bottom: 4px; }
+  .row { display: flex; justify-content: space-between; padding: 7px 0; border-bottom: 1px solid #1f2a37; font-size: 17px; }
+  .row:last-child { border-bottom: 0; }
+  .row .k { color: #7d92a8; }
+  .row .v { font-weight: 700; font-variant-numeric: tabular-nums; }
+  .verdict { border-radius: 12px; padding: 12px 14px; font-size: 16px; line-height: 1.5; }
+  .verdict.pending { background: #1f2a37; color: #9db2c7; }
+  .verdict.real { background: #14532d; color: #86efac; }
+  .verdict.fail { background: #450a0a; color: #fca5a5; }
+  code { background: #0b0f14; padding: 2px 6px; border-radius: 5px; font-size: 13px; }
+</style>
+</head>
+<body>
+  <canvas id="screen"></canvas>
+  <div id="backBar" dir="rtl">
+    <button data-key="BACK" id="backBtn">◀ חזרה
+      <span class="sub">למסך הקודם ב-Waze</span></button>
+  </div>
+  <button id="soundBtn" style="display:none;position:fixed;left:14px;bottom:70px;z-index:40;width:52px;height:52px;
+    border:none;border-radius:50%;background:rgba(16,21,28,.82);color:#fff;font-size:22px;cursor:pointer;
+    box-shadow:0 2px 10px rgba(0,0,0,.4);-webkit-tap-highlight-color:transparent">🔇</button>
+
+  <div id="splash" dir="rtl">
+    <div class="logo">🧭</div>
+    <div class="big" id="splashMsg">מתחבר ל־Waze…</div>
+    <div class="hint" id="splashHint">אם מופיעה בקשת מיקום — הקישו <b>אישור</b></div>
+  </div>
+
+  <div id="gpsOnly">
+    <h1>📍 Real device location</h1>
+    <div class="sub" id="mode">GPS-only mode — no bridge connected.</div>
+    <button id="start">▶ START — read my GPS</button>
+
+    <div class="card">
+      <div class="lbl">Latitude</div><div class="big" id="lat">—</div>
+      <div class="lbl" style="margin-top:12px">Longitude</div><div class="big" id="lon">—</div>
+    </div>
+
+    <div class="card">
+      <div class="row"><span class="k">Accuracy</span><span class="v" id="acc">—</span></div>
+      <div class="row"><span class="k">Speed</span><span class="v" id="speed">—</span></div>
+      <div class="row"><span class="k">Heading</span><span class="v" id="heading">—</span></div>
+      <div class="row"><span class="k">Altitude</span><span class="v" id="alt">—</span></div>
+      <div class="row"><span class="k">Fixes received</span><span class="v" id="fixes">0</span></div>
+      <div class="row"><span class="k">Last fix</span><span class="v" id="age">—</span></div>
+      <div class="row"><span class="k">Moved so far</span><span class="v" id="dist">—</span></div>
+    </div>
+
+    <div class="card">
+      <div class="lbl">Verdict</div>
+      <div class="verdict pending" id="verdict">Tap START, then allow location when the car asks.</div>
+    </div>
+
+    <div class="card" style="font-size:14px;line-height:1.6;color:#9db2c7">
+      To stream Waze here, append your bridge URL:<br>
+      <code>?bridge=wss://your-tunnel-host</code>
+    </div>
+  </div>
+
+  <div id="stale"></div>
+  <div id="idle">
+    <div class="q">עדיין נוהגים?</div>
+    <div class="sub" id="idleSub"></div>
+    <button id="idleYes">כן, אני כאן</button>
+  </div>
+  <div id="hud"></div>
+  <!-- BACK is a dedicated bar under the stream (#backBar). The 🔧 sheet is only for un-wedging
+       a frozen Waze / mute — deliberate two-tap flow, big Hebrew targets, auto-closing. -->
+  <button id="fixBtn" style="display:none" aria-label="תיקון תקלה">🔧</button>
+  <div id="fixSheet" dir="rtl" style="display:none">
+    <button id="fixWaze">🔄 הפעלה מחדש של Waze
+      <span class="sub">אם המסך נתקע — הניווט הפעיל יתאפס</span></button>
+    <!-- Mute is the ONE volume control safe in motion: a single unambiguous tap, no precision,
+         no feedback loop. Fine level control lives on the phone portal, not on this screen. -->
+    <button id="muteBtn">🔇 השתקת קריינות
+      <span class="sub">ההנחיות הקוליות יושתקו במסך הזה עד לרענון</span></button>
+    <div id="devRow" style="display:none">
+      <input id="typebox" placeholder="הקלדה אל Waze" autocomplete="off">
+      <button id="sendText">⏎</button>
+    </div>
+    <button id="fixClose">סגירה</button>
+  </div>
+  <div id="volToast"></div>
+
+<script>
+var $ = function (id) { return document.getElementById(id); };
+var params = new URLSearchParams(location.search);
+/* The token must never LINGER in the URL: the Tesla URL bar faces the whole cabin, the car's
+   browser history outlives the drive (loaner/valet/next owner), and screenshots of the dash
+   include the bar. Normal entry (PIN or /c link) already lands here on a clean / with an
+   HttpOnly session cookie doing the auth; legacy links may still arrive with ?token=, so:
+   take it once, keep a copy for THIS tab (sessionStorage — mid-drive reloads depend on it
+   where cookies are flaky), and scrub it from the visible URL immediately. nav_s is the
+   JS-visible MARKER the server sets alongside the HttpOnly cookie (which we cannot and need
+   not read): it says "connect bare, the cookie authenticates" — that is what keeps the token
+   out of the WS/beacon query strings, and so out of every access log, as well. */
+var token = params.get('token') || '';
+try {
+  if (token) sessionStorage.setItem('nav_t', token);
+  else token = sessionStorage.getItem('nav_t') || '';
+} catch (x) {}
+var haveCookie = /(?:^|;\s*)nav_s=1/.test(document.cookie);
+if (params.has('token')) {
+  params.delete('token');
+  var scrubQs = params.toString();
+  try { history.replaceState(null, '', location.pathname + (scrubQs ? '?' + scrubQs : '') + location.hash); } catch (x) {}
+}
+/* Auth suffix for the socket and the GPS beacons. Bare when the cookie is known-present —
+   EXCEPT for an explicit ?bridge= override (direct-bridge debugging): bridges only speak
+   query tokens. 'waze-local-dev' is the bridge's no-.token dev default; through the
+   allocator an unknown query token simply falls back to the cookie, so it is always safe. */
+var authQ = (haveCookie && !params.get('bridge'))
+  ? '' : '?token=' + encodeURIComponent(token || 'waze-local-dev');
+// OWNER BACKDOOR: the diagnostic HUD (fps, live/offline, GPS coordinates) is hidden from
+// drivers — they get a clean map (the Tesla dashboard already shows speed). Append &dev=1
+// to the URL to reveal it, or tap the very top-left corner 5x in a row.
+var DEV = params.get('dev') === '1';
+// explicit ?bridge=… wins; otherwise try same-origin, because the bridge serves this page too.
+// Never gate this on a "looks like localhost" test: through a tunnel the hostname is a public
+// one, which silently demoted the real bridge to GPS-only mode.
+var staticHost = /(^|\.)vercel\.app$/i.test(location.hostname);
+var bridgeUrl = params.get('bridge') ||
+  (staticHost ? '' : (location.protocol === 'https:' ? 'wss' : 'ws') + '://' + location.host);
+
+var hud = $('hud');
+function applyDev() {                             // one switch for every owner-only affordance
+  hud.style.display = DEV ? 'flex' : 'none';      // diagnostic pills
+  $('devRow').style.display = DEV ? 'flex' : 'none';        // text injection in the sheet
+  $('soundBtn').style.display = (DEV && videoOn) ? 'block' : 'none';
+}
+applyDev();
+function pill(id, cls, text) {
+  if (!DEV) return;                               // skip the work entirely when hidden
+  var el = $(id);
+  if (!el) { el = document.createElement('span'); el.id = id; hud.appendChild(el); }
+  el.className = 'pill' + (cls ? ' ' + cls : '');
+  el.textContent = text;
+}
+// Secret un-hide: 5 quick taps in the top-left 60x60 corner toggles the HUD, so the owner
+// can peek without editing the URL. Corner is tiny and off Waze's controls, so no interference.
+(function () {
+  var taps = [];
+  window.addEventListener('pointerdown', function (e) {
+    if (e.clientX > 60 || e.clientY > 60) { taps = []; return; }
+    var now = Date.now();
+    taps = taps.filter(function (t) { return now - t < 1500; });
+    taps.push(now);
+    if (taps.length >= 5) { taps = []; DEV = !DEV; applyDev(); }
+  }, true);
+})();
+
+/* ================= GPS (always on — this is the "real device data" test) ================= */
+var fixes = 0, lastFix = 0, prev = null, meters = 0, lastKmh = 0;
+var worker = null, linkOpen = false, videoW = 720, videoH = 1600, offlineT = null, denied = false;
+// After a direct-stream handoff, GPS beacons and the worker use the remote bridge URL + lease
+// token. streamAuthQ starts as the allocator auth; applyHandoff swaps both.
+var streamAuthQ = authQ;
+var leaseBeatT = null;
+// lastDelivered = the last moment a fix plausibly REACHED the bridge (socket send while the
+// link was up, or a beacon that returned 2xx). This is what the staleness banner counts from:
+// what matters to the driver is not "do I have GPS" but "how old is the position Waze shows".
+var lastDelivered = 0;
+// Why the geolocation ERROR is state and not just a HUD line: the driver-facing banner has to
+// tell "permission denied" (a human must act) apart from "still acquiring" (heals itself).
+// -1 = the browser exposes no Geolocation API at all. Cleared on the first real fix.
+var gpsErrCode = 0, gpsStartedAt = 0;
+// The worker owns the socket, so all control traffic is relayed through it.
+function sendCtl(o) { if (worker && linkOpen) worker.postMessage({ t: 'send', payload: o }); }
+
+// GPS beacon: when the socket is down (or being rebuilt), fixes still matter — Waze is
+// holding a stale position exactly then. A tiny POST rides its own connection through the
+// tunnel instead of sharing the video's; keepalive lets it survive page churn. Fire-and-
+// forget: a lost beacon costs nothing, the next fix sends another.
+function beaconFix(payload) {
+  if (!bridgeUrl || !window.fetch) return;
+  var base = bridgeUrl.replace(/^ws/, 'http').replace(/\/$/, '');
+  try {
+    fetch(base + '/gps' + streamAuthQ, {   // cookie or lease token — see applyHandoff
+      method: 'POST', body: JSON.stringify(payload), keepalive: true,
+    }).then(function (r) { if (r.ok) lastDelivered = Date.now(); }).catch(function () {});
+  } catch (x) {}
+}
+
+function startGps() {
+  if (!navigator.geolocation) { gpsErrCode = -1; verdict('fail', 'This browser exposes no Geolocation API at all.'); return; }
+  gpsStartedAt = Date.now();          // t0 for "still acquiring" vs "never going to arrive"
+  navigator.geolocation.watchPosition(onFix, onErr,
+    { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
+  setInterval(function () {
+    $('age').textContent = lastFix ? ((Date.now() - lastFix) / 1000).toFixed(1) + 's ago' : '—';
+  }, 500);
+}
+
+function onFix(p) {
+  var c = p.coords;
+  fixes++; lastFix = Date.now(); gpsErrCode = 0;   // a fix arrived: whatever the error was, it is over
+  $('lat').textContent = c.latitude.toFixed(6);
+  $('lon').textContent = c.longitude.toFixed(6);
+  $('acc').textContent = Math.round(c.accuracy) + ' m';
+  $('speed').textContent = (c.speed == null || isNaN(c.speed)) ? '—' : (c.speed * 3.6).toFixed(1) + ' km/h';
+  $('heading').textContent = (c.heading == null || isNaN(c.heading)) ? '—' : Math.round(c.heading) + '°';
+  $('alt').textContent = (c.altitude == null || isNaN(c.altitude)) ? '—' : Math.round(c.altitude) + ' m';
+  $('fixes').textContent = fixes;
+
+  // The Tesla browser reports coords.speed as null, so derive it from the distance between
+  // this fix and the last one — otherwise the diagnostics readouts show a permanent 0.
+  var moved = prev ? haversine(prev.lat, prev.lon, c.latitude, c.longitude) : 0;
+  var dtFix = prev ? (lastFix - prev.t) / 1000 : 0;
+  if (prev) meters += moved;
+  var derived = (dtFix > 0.2 && dtFix < 10) ? moved / dtFix : NaN;   // m/s; ignore absurd gaps
+  // Full fix, not just lat/lon: the post-reconnect resend below forwards this, and without
+  // ts the bridge would treat a possibly-stale fix as measured "now".
+  prev = { lat: c.latitude, lon: c.longitude, t: lastFix,
+           speed: c.speed, heading: c.heading, ts: p.timestamp };
+  $('dist').textContent = meters < 1000 ? Math.round(meters) + ' m' : (meters / 1000).toFixed(2) + ' km';
+
+  var ms = (c.speed == null || isNaN(c.speed)) ? derived : c.speed;   // prefer the real one if present
+  var kmh = Number.isFinite(ms) ? ms * 3.6 : 0;
+  lastKmh = kmh;                       // newest LOCAL speed — arms/disarms the staleness banner
+  noteMovement(c.latitude, c.longitude, kmh);   // idle-reclaim: movement is proof someone is driving
+  pill('pGps', 'ok', c.latitude.toFixed(4) + ', ' + c.longitude.toFixed(4) + ' · ' + kmh.toFixed(0) + ' km/h');
+
+  // A default/spoofed fix never moves and never reports speed. Movement is the proof.
+  if (meters > 50 || kmh > 3) {
+    verdict('real', '✅ REAL DEVICE DATA — position is moving with the vehicle (' +
+      (meters < 1000 ? Math.round(meters) + ' m' : (meters / 1000).toFixed(2) + ' km') + ' travelled). ' +
+      'This is genuine GPS, and it is exactly what will drive Waze.');
+  } else if (fixes >= 3) {
+    verdict('pending', 'Got ' + fixes + ' fixes at ±' + Math.round(c.accuracy) +
+      ' m. Looks real, but stationary — drive a little and this should flip to REAL.');
+  }
+
+  // speed (m/s) + heading let the bridge dead-reckon between fixes; ts (when the GPS
+  // actually measured) + now (our clock, for skew estimation) let it cancel transport
+  // delay, so the marker doesn't trail reality by the network latency.
+  // hidden: rides along so the bridge can answer "does the car keep feeding GPS once the driver
+  // switches away from the browser?" — the question that decides whether guidance may keep
+  // playing in the background (the audio mute below is our choice, not a platform limit).
+  // acc: the car's OWN reported accuracy, in metres. Forwarded because the goldfish GPS HAL
+  // hardcodes hAcc=5.0 — measured, see the gap-policy note in server.js — so Waze can never be
+  // told a fix is poor. The bridge is therefore the only place the truth can act on anything,
+  // and until now the page read this value for the diagnostics pill and then threw it away.
+  // It also answers a question we have never been able to answer: how good is the Tesla's fix
+  // really? A steady ~5 m means the car's GNSS; 30-100 m would mean coarse network positioning.
+  var payload = { type: 'gps', lat: c.latitude, lon: c.longitude, speed: c.speed, heading: c.heading,
+                  acc: c.accuracy, ts: p.timestamp, now: Date.now(), hidden: !!document.hidden };
+  if (linkOpen) {
+    sendCtl(payload);
+    lastDelivered = Date.now();     // near-truth: the worker holds it only while stalled
+  } else {
+    beaconFix(payload);             // socket down/rebuilding — the side door still works
+  }
+}
+
+function onErr(e) {
+  gpsErrCode = e.code;
+  pill('pGps', 'bad', 'gps err ' + e.code);
+  verdict('fail', e.code === 1
+    ? '❌ Location permission denied. Reload and tap "Allow" when the car asks.'
+    : '❌ GPS error ' + e.code + ': ' + e.message);
+}
+
+
+function verdict(cls, text) { var v = $('verdict'); if (v) { v.className = 'verdict ' + cls; v.textContent = text; } }
+
+function haversine(la1, lo1, la2, lo2) {
+  var R = 6371000, r = Math.PI / 180;
+  var dLa = (la2 - la1) * r, dLo = (lo2 - lo1) * r;
+  var a = Math.sin(dLa / 2) * Math.sin(dLa / 2) +
+          Math.cos(la1 * r) * Math.cos(la2 * r) * Math.sin(dLo / 2) * Math.sin(dLo / 2);
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(a)));
+}
+
+/* ================= audio (Waze voice guidance) =================
+   Opus packets (tag-stripped in the worker) → WebCodecs AudioDecoder → scheduled into an
+   AudioContext. Car browsers block autoplay until a gesture, so the context is resumed on
+   first touch. Voice is intermittent (only during guidance), so we schedule each decoded
+   chunk slightly ahead of the clock and let gaps be silence — no continuous buffer needed. */
+var actx = null, adec = null, playHead = 0, again = null, apost = null, audioStatus = 'init', audioPkts = 0;
+// Audio jitter buffer, live-tunable from the car by appending ?alead=0.04&abudget=0.28 to the URL
+// (no redeploy). Smaller lead/budget = lower latency & tighter; larger = smooths tunnel jitter at
+// some latency cost. Defaults are tight per the "make it smaller" ask.
+function _qnum(k, d) { var m = location.search.match(new RegExp('[?&]' + k + '=([0-9.]+)')); return m ? parseFloat(m[1]) : d; }
+var AJIT_LEAD = Math.max(0.005, _qnum('alead', 0.04));
+var AJIT_BUDGET = Math.max(0.06, _qnum('abudget', 0.28));
+// Ring-sink prebuffer (continuous audio). 50ms was too thin for the bridge->tunnel->Tesla path:
+// one jitter spike drains the ring, which then goes silent AND re-primes a full prebuffer, so the
+// driver hears repeated cutting. 120ms gives real cushion; bump ?aring=0.2 if a link still stutters.
+var AJIT_RING = Math.max(0.03, _qnum('aring', 0.12));
+
+/* ---- volume model (driver-adjustable, level 0..10, default 7) ----
+   Level 7 IS the exact chain that shipped with the "barely audible" fix (pre-gain 7.0 into
+   the -18dB/20:1 limiter) — the default changes nothing for existing users. The curve is
+   PERCEPTUAL and asymmetric, derived from the chain's own math rather than a linear knob:
+     - BELOW 7 the PRE-limiter gain drops 4dB per step. Speech (captured near full scale,
+       measured -6.1dBFS on this pipeline) sits ~29dB past the limiter threshold at level 7,
+       so early "down" steps mostly reduce how hard the limiter is driven (cleaner, slightly
+       softer); once speech falls under the threshold the same steps become true 1:1
+       attenuation — level 1 is a genuine -24dB whisper.
+     - ABOVE 7 the pre-gain does NOT rise: at 20:1 another +6dB in buys ~+0.3dB out for
+       speech and lifts only the noise floor — loudness bought at the price of clarity, the
+       exact trap to avoid. Instead 8..10 add POST-limiter makeup (+2dB per step, +6dB max).
+       That raises even fully-limited speech, and stays clip-safe: limited speech peaks
+       around -6dBFS (WebAudio's fixed 0.6x makeup rule on 18dB of reduction lands there),
+       so +6dB still peaks under 0dBFS at the destination.
+   MUTE is session-only ON PURPOSE: a mute that silently survives into tomorrow's drive is a
+   missed-turn generator (the sheet is closed, nothing on screen says why guidance is gone).
+   Fail-safe direction = voice comes back on a fresh page. The LEVEL, by contrast, persists
+   (localStorage) and is pushed by the phone portal per user; URL &vol=N covers direct-bridge
+   debugging where no portal exists. */
+var volLevel = (function () {
+  var v = parseInt(params.get('vol'), 10);
+  if (isNaN(v)) { try { v = parseInt(localStorage.getItem('emlaVol'), 10); } catch (x) {} }
+  return (v >= 0 && v <= 10) ? v : 7;
+})();
+var volMuted = false;
+function volGains(level) {
+  if (level <= 0) return { pre: 0.0001, post: 1 };
+  return {
+    pre: 7.0 * Math.pow(10, (Math.min(level, 7) - 7) * 4 / 20),
+    post: level > 7 ? Math.pow(10, (level - 7) * 2 / 20) : 1,
+  };
+}
+function applyVol() {
+  if (!again) return;
+  var g = volGains(volLevel);
+  // document.hidden folds in here: a hidden page must stay silent (see playAudio), including
+  // the ~300ms already scheduled when the page hides.
+  again.gain.value = (document.hidden || volMuted) ? 0.0001 : g.pre;
+  if (apost) apost.gain.value = g.post;
+}
+var volToastT = null;
+function setVol(level) {
+  level = Math.round(Number(level));
+  if (!(level >= 0 && level <= 10)) return;
+  volLevel = level;
+  try { localStorage.setItem('emlaVol', String(level)); } catch (x) {}
+  applyVol();
+  // Feedback the driver can trust without looking: the beep rides the very chain guidance
+  // uses, so what you hear IS the next prompt's loudness. The toast is transient (2.5s) —
+  // this page deliberately owns no permanent chrome.
+  var el = $('volToast');
+  el.textContent = level === 0 ? '🔇 קריינות כבויה' : '🔊 עוצמת קריינות: ' + level;
+  el.style.display = 'block';
+  clearTimeout(volToastT);
+  volToastT = setTimeout(function () { el.style.display = 'none'; }, 2500);
+  if (!volMuted && !document.hidden && level > 0) beep();
+}
+
+// AudioWorklet ring-buffer sink. The old path scheduled every 20ms Opus frame as its own
+// BufferSource and DROPPED anything over-budget — which cuts out under any tunnel jitter or
+// clock drift. This processor instead consumes at the exact hardware rate off a small ring:
+// it pre-buffers ~50ms, caps latency at 0.8s (dropping oldest on a burst), and on underrun
+// emits brief silence and re-primes — jitter is absorbed, drift self-corrects, no hard cuts.
+var RING_PROC = `
+class RingSink extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.q = []; this.ri = 0; this.queued = 0; this.on = false;
+    this.PRE = Math.floor(${AJIT_RING} * sampleRate);   // prebuffer before draining (jitter cushion), ?aring=
+    this.MAX = Math.floor(0.8 * sampleRate);    // cap buffered latency; drop oldest past this
+    this.port.onmessage = (e) => {
+      var d = e.data;
+      if (d.reset) { this.q = []; this.ri = 0; this.queued = 0; this.on = false; return; }
+      this.q.push(d); this.queued += d.l.length;
+      while (this.queued > this.MAX && this.q.length > 1) { var h = this.q.shift(); this.queued -= (h.l.length - this.ri); this.ri = 0; }
+    };
+  }
+  process(inputs, outputs) {
+    var out = outputs[0], L = out[0], R = out[1] || out[0], n = L.length;
+    if (!this.on) { if (this.queued >= this.PRE) this.on = true; else { L.fill(0); if (R !== L) R.fill(0); return true; } }
+    for (var i = 0; i < n; i++) {
+      if (!this.q.length) { L[i] = 0; if (R !== L) R[i] = 0; this.on = false; continue; }   // underrun -> silence + re-prime
+      var c = this.q[0];
+      L[i] = c.l[this.ri];
+      if (R !== L) R[i] = (c.r || c.l)[this.ri];
+      this.ri++; this.queued--;
+      if (this.ri >= c.l.length) { this.q.shift(); this.ri = 0; }
+    }
+    return true;
+  }
+}
+registerProcessor('ring-sink', RingSink);
+`;
+var aworklet = null;
+
+function ensureAudio() {
+  if (actx) return;
+  var AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) { audioStatus = 'no-audiocontext'; return; }
+  if (!window.AudioDecoder) { audioStatus = 'no-webcodecs'; return; }   // Tesla's Chromium may lack WebCodecs
+  actx = new AC({ sampleRate: 48000 });
+  // Waze's captured TTS comes in quiet, and drivers reported "barely audible". Boost it, then
+  // pass through a limiter so the louder prompts don't clip. Everything routes gain -> limiter
+  // -> post-makeup -> speakers instead of straight to the destination (gains set by applyVol).
+  again = actx.createGain();
+  var alim = actx.createDynamicsCompressor();
+  // Lower threshold + higher ratio = the compressor does the lifting, so quiet nav prompts come
+  // up to the loud ones instead of only the peaks being tamed. Road noise in a moving car is
+  // the thing we are fighting; headroom matters less than average loudness.
+  alim.threshold.value = -18; alim.knee.value = 12; alim.ratio.value = 20; alim.attack.value = 0.003; alim.release.value = 0.25;
+  apost = actx.createGain();
+  again.connect(alim); alim.connect(apost); apost.connect(actx.destination);
+  // Ring-buffer sink feeds the same gain chain. addModule is async; until it resolves — or if the
+  // browser has no AudioWorklet — the adec output falls back to the BufferSource scheduler.
+  try {
+    actx.audioWorklet.addModule(URL.createObjectURL(new Blob([RING_PROC], { type: 'application/javascript' }))).then(function () {
+      aworklet = new AudioWorkletNode(actx, 'ring-sink', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] });
+      aworklet.connect(again);
+    }).catch(function (e) { console.log('audio worklet unavailable — using scheduler:', e && e.message); });
+  } catch (x) {}
+  applyVol();
+  audioStatus = 'ready';
+  adec = new AudioDecoder({
+    output: function (frame) {
+      try {
+        var n = frame.numberOfFrames, ch = frame.numberOfChannels;
+        if (aworklet) {
+          // Smooth path: hand raw PCM to the ring sink, which clocks it out continuously so
+          // jitter/drift never produce the hard cuts the per-packet scheduler did.
+          var l = new Float32Array(n); frame.copyTo(l, { planeIndex: 0, format: 'f32-planar' });
+          var r = null;
+          if (ch > 1) { r = new Float32Array(n); frame.copyTo(r, { planeIndex: 1, format: 'f32-planar' }); }
+          aworklet.port.postMessage({ l: l, r: r }, r ? [l.buffer, r.buffer] : [l.buffer]);
+        } else {
+          // Fallback (no AudioWorklet): the old drop-on-overbudget scheduler, honoring the live-
+          // tunable AJIT_LEAD/AJIT_BUDGET (?alead=/?abudget=). Late voice > overlapping voice.
+          var now = actx.currentTime;
+          if (playHead < now + AJIT_LEAD) playHead = now + AJIT_LEAD;
+          if (playHead - now > AJIT_BUDGET) return;
+          var ab = actx.createBuffer(ch, n, frame.sampleRate);
+          var tmp = new Float32Array(n);
+          for (var cc = 0; cc < ch; cc++) { frame.copyTo(tmp, { planeIndex: cc, format: 'f32-planar' }); ab.getChannelData(cc).set(tmp); }
+          var src = actx.createBufferSource(); src.buffer = ab; src.connect(again);
+          src.start(playHead); playHead += ab.duration;
+        }
+      } catch (x) {} finally { frame.close(); }
+    },
+    error: function () {},
+  });
+  adec.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 2 });
+}
+function playAudio(arrayBuf, at) {
+  audioPkts++;                       // count arrivals even when quiet — the dev pill reads this
+  // A hidden page must be SILENT: a forgotten background tab (old Tesla tab, a phone tab)
+  // keeps its socket and used to keep playing guidance on top of the visible tab — audible as
+  // "sound runs twice". If this page isn't being shown, its audio serves nobody; drop the
+  // packet before decode so nothing is scheduled and no backlog builds for the return.
+  // (The worker now drops these before they are even posted — this stays as the local guard.)
+  if (document.hidden) return;
+  // Too old to be worth decoding. Guidance that arrives late is worse than silence: it talks
+  // over the turn that already happened, and the decode itself is main-thread time that a
+  // driver's tap is waiting behind. 400ms is well past any normal jitter for a 20ms frame.
+  if (at && Date.now() - at > 400) return;
+  ensureAudio();
+  if (!adec || adec.state !== 'configured') return;
+  if (actx.state === 'suspended') actx.resume();
+  try { adec.decode(new EncodedAudioChunk({ type: 'key', timestamp: 0, data: new Uint8Array(arrayBuf, 1) })); } catch (x) {}
+}
+// unlock audio on the first touch (autoplay policy)
+// Revive audio after a background: the context suspends (and sometimes goes 'interrupted' or
+// 'closed') and can stay silent on return. Rebuild the chain if the context OR the decoder
+// actually died, resume it, and re-anchor the play head. Wired to every pointer gesture too,
+// which also satisfies the autoplay policy that can block a bare resume() after a long hide.
+function reviveAudio() {
+  if ((actx && actx.state === 'closed') || (adec && adec.state === 'closed')) {
+    try { if (actx) actx.close(); } catch (x) {}
+    actx = null; adec = null; aworklet = null;   // the sink node died with its context
+  }
+  ensureAudio();
+  if (actx && actx.state !== 'running') { try { actx.resume(); } catch (x) {} }
+  if (aworklet) { try { aworklet.port.postMessage({ reset: true }); } catch (x) {} }   // drop stale queued audio
+  playHead = 0;
+}
+window.addEventListener('pointerdown', reviveAudio, { once: false });
+// Hard-mute the tail too: up to ~300ms can already be scheduled when the page hides.
+// applyVol folds hidden/muted/level into one place, so hide+unhide restores the USER's
+// volume instead of the old hardcoded 7.0.
+document.addEventListener('visibilitychange', function () { applyVol(); if (!document.hidden && actx && actx.state === 'suspended') actx.resume(); });
+
+// A short tone through the SAME gain+limiter chain as the voice — shared by the dev sound
+// button (self-test) and setVol (audible "this is the new loudness" feedback). If a tap
+// produces no beep, the browser decodes fine but does not route Web-Audio to the speakers.
+function beep() {
+  if (!actx || !again) return;
+  try {
+    var o = actx.createOscillator(), g = actx.createGain(), t = actx.currentTime;
+    o.type = 'sine'; o.frequency.value = 660;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.7, t + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.35);
+    o.connect(g); g.connect(again);
+    o.start(t); o.stop(t + 0.37);
+  } catch (x) {}
+}
+
+// Driver-facing sound button: taps satisfy the autoplay gesture AND its icon reports the exact
+// audio state, so we can tell from inside the Tesla whether the browser can decode at all.
+(function () {
+  var btn = $('soundBtn'), lastPkts = 0;
+  btn.addEventListener('click', function (e) {
+    e.stopPropagation();
+    ensureAudio();
+    if (actx && actx.state === 'suspended') actx.resume();
+    beep();                 // audible proof the output path actually reaches the speakers
+    refresh();
+  });
+  function refresh() {
+    var flowing = audioPkts > lastPkts; lastPkts = audioPkts;
+    var icon = '🔇', st;
+    if (audioStatus === 'no-webcodecs') { icon = '🚫'; st = 'browser has no WebCodecs — cannot play audio'; }
+    else if (audioStatus === 'no-audiocontext') { icon = '🚫'; st = 'no Web Audio support'; }
+    else if (!actx) { icon = '🔇'; st = 'tap to enable sound'; }
+    else if (actx.state === 'suspended') { icon = '🔇'; st = 'suspended — tap to enable'; }
+    else { icon = flowing ? '🔊' : '🔈'; st = 'on · ' + audioPkts + ' pkts'; }
+    btn.textContent = icon;
+    btn.style.background = (audioStatus.indexOf('no-') === 0) ? 'rgba(120,20,20,.85)' : 'rgba(16,21,28,.82)';
+    pill('pAudio', audioStatus.indexOf('no-') === 0 ? 'bad' : 'ok', 'aud ' + st);
+  }
+  setInterval(refresh, 1000);
+  refresh();
+})();
+
+/* ================= bridge (video + touch), only when a bridge URL exists =================
+   Socket + decode + draw all live in a Worker painting an OffscreenCanvas, and nothing is
+   scheduled on rAF. This mirrors tesla-iptv's decoderWorker, the design already proven to
+   survive Tesla's Drive-mode throttling — and there is no <video>/<audio>/MediaSource here
+   for the car's media block to catch. */
+var WORKER_SRC = [
+  // painted = "this connection has put a real frame on the canvas". The page holds its
+  // splash until the first paint (t:"first"), because a live socket to a freshly-woken
+  // parked device produces NO frames for ~6s — revealing the canvas on socket-open showed
+  // a silent black screen for exactly that long.
+  'var canvas=null,ctx=null,dec=null,ws=null,waitKey=true,frames=0,painted=false;',
+  // Is the PAGE hidden? The worker keeps running at full speed in a backgrounded tab, but the
+  // main thread does not — so every postMessage we send it while hidden just queues there.
+  // See the audio branch in onmessage for why that one mattered.
+  'var pageHidden=false;',
+  // Frames arrive in network bursts; drawing on arrival judders. Queue decoded frames and
+  // present them on a steady cadence instead (same idea as tesla-iptv's presentation clock).
+  //
+  // A queue of 3 does NOT mean we are behind. Hardware H.264 decoders emit frames in batches,
+  // so q routinely reaches 3-4 with nothing actually backlogged. The old rule discarded all
+  // but one frame whenever q>2, collapsing each batch to a single paint. Measured through the
+  // tunnel: 58 frames/s arriving, decoder completely idle (decodeQueueSize max 0) — and 5 fps
+  // painted. It hid on localhost, where even delivery keeps q<=2; the tunnel's jitter (worst
+  // gap 345ms) makes q hit 3+ constantly, which is why the car saw 3-6 fps and flicker, and
+  // why it got WORSE the more the screen moved.
+  //
+  // So drop on real latency only: deeper than DROP_ABOVE is a genuine backlog, and we trim to
+  // KEEP_ON_DROP (~2 frames, 33-66ms) instead of to one.
+  // MIN_PAINT_MS stays 15. Dropping it to 8 looked right on paper — the gate caps paints at
+  // ~66/s and Waze bursts to a measured 61 f/s — but an A/B through the tunnel under identical
+  // churn showed no gain and slightly worse stability: 8 gave mean 58.0 (min 48, max 62),
+  // 15 gave mean 58.2 (min 57, max 60). Same throughput, tighter spread. Do not "optimise"
+  // this again without measuring both arms.
+  'var q=[],lastDraw=0,DROP_ABOVE=6,KEEP_ON_DROP=2,MIN_PAINT_MS=15;',
+  // attempts drives the reconnect backoff; openedAt lets a connection that survived 5s reset
+  // it (a blip reconnects in ~300ms, a real outage backs off to 5s instead of hammering the
+  // tunnel once a second for the whole drive through a dead zone).
+  // halted = superseded by another screen (close 4001): EVERY reconnect path must stand down
+  // — onclose, the 2s liveness watchdog, wake nudges — or two pages steal the session from
+  // each other forever and both play voice guidance. Only the deliberate resume tap
+  // ({t:"reconnect"}) clears it.
+  'var wsUrl="",homeUrl="",reconnectT=null,lastRx=0,attempts=0,openedAt=0,halted=false;',
+  // Newest unsent GPS fix. A fix supersedes every older one, so when the socket is stalled
+  // (bufferedAmount stuck: the link is congested or half-dead) we keep exactly ONE pending
+  // fix and send it the moment the buffer drains — never a backlog, never a stale replay.
+  'var pendingGps=null,stallSince=0;',
+  'function paint(f){',
+  ' if(canvas.width!==f.displayWidth||canvas.height!==f.displayHeight){',
+  '  canvas.width=f.displayWidth;canvas.height=f.displayHeight;',
+  '  postMessage({t:"size",w:f.displayWidth,h:f.displayHeight});}',
+  ' ctx.drawImage(f,0,0,canvas.width,canvas.height);f.close();frames++;',
+  ' if(!painted){painted=true;postMessage({t:"first"});}',
+  '}',
+  'function present(){',
+  ' if(!q.length)return;',
+  ' var now=performance.now();',
+  ' if(q.length>DROP_ABOVE){while(q.length>KEEP_ON_DROP)q.shift().close();}',
+  ' if(now-lastDraw>=MIN_PAINT_MS){paint(q.shift());lastDraw=now;}',
+  '}',
+  'function ensureDec(){',
+  ' if(dec&&dec.state==="configured")return;',
+  ' dec=new VideoDecoder({output:function(f){q.push(f);},',
+  '  error:function(){waitKey=true;try{dec.close()}catch(x){}dec=null;',
+  '   while(q.length)q.shift().close();}});',
+  ' dec.configure({codec:"avc1.42E01E",optimizeForLatency:true});',   // annex-b: SPS/PPS inline
+  ' waitKey=true;',
+  '}',
+  'onmessage=function(e){var d=e.data;',
+  ' if(d.t==="init"){canvas=d.canvas;ctx=canvas.getContext("2d",{alpha:false});connect(d.url);',
+  '  setInterval(present,8);',                                        // pacing loop — timer, not rAF
+  '  setInterval(watchLink,2000);',                                   // liveness, see below
+  '  setInterval(function(){postMessage({t:"fps",n:frames});frames=0;},1000);}',
+  ' else if(d.t==="send"){sendCtl(d.payload);}',
+  ' else if(d.t==="vis"){pageHidden=!!d.hidden;}',
+  ' else if(d.t==="wake"){wakeResume();}',   // tab came back to the front — see wakeResume below
+  ' else if(d.t==="reconnect"){halted=false;connect(homeUrl||wsUrl);}', // reclaim after 4001 → allocator
+  // Direct remote stream: allocator minted a lease token; leave homeUrl on the allocator so a
+  // later 4001 reclaim (or idle) can re-lease. Current socket moves to the public bridge URL.
+  ' else if(d.t==="handoff"){if(!homeUrl)homeUrl=wsUrl;connect(d.url);}',
+  // Deliberate stand-down (idle reclaim): reuses `halted`, the same sacred flag close-4001 sets,
+  // so every reconnect path stands down instead of racing to re-open the session we just gave up.
+  ' else if(d.t==="halt"){halted=true;if(reconnectT){clearTimeout(reconnectT);reconnectT=null;}',
+  '  try{if(ws)ws.close(4002,"idle");}catch(e){}}',
+  '};',
+  // GPS gets special treatment: on a congested uplink ws.send() would queue fixes behind
+  // whatever is stuck, and a fix delivered late is a fix that moves Waze BACKWARD. Keep only
+  // the newest and let the drain timer deliver it; everything else (touch/keys) sends as
+  // before — losing a tap to congestion is recoverable by tapping again.
+  'function sendCtl(p){',
+  ' var open=ws&&ws.readyState===1;',
+  ' if(p.type==="gps"){',
+  '  if(open&&ws.bufferedAmount<4096){ws.send(JSON.stringify(p));pendingGps=null;}',
+  '  else pendingGps=p;',
+  '  return;',
+  ' }',
+  ' if(open)ws.send(JSON.stringify(p));',
+  '}',
+  'setInterval(function(){',
+  ' if(!ws||ws.readyState!==1)return;',
+  ' if(ws.bufferedAmount<4096){',
+  '  stallSince=0;',
+  '  if(pendingGps){ws.send(JSON.stringify(pendingGps));pendingGps=null;}',
+  ' }else{',
+  // Send buffer stuck while "open": TCP is alive but nothing moves — the classic half-dead
+  // cellular socket. Waiting for onclose can take minutes; recycle the socket ourselves.
+  '  if(!stallSince)stallSince=Date.now();',
+  '  else if(Date.now()-stallSince>4000){stallSince=0;connect(wsUrl);}',
+  ' }',
+  '},250);',
+  // Backgrounding the page kills the socket, and there was no reconnect anywhere: onclose just
+  // printed "bridge offline" and the car stayed frozen until a manual reload. Reconnect on every
+  // close, and reset the decoder first — it can only restart on a keyframe, and addClient() on
+  // the bridge restarts the capture for a joiner, so a fresh SPS/PPS/IDR arrives immediately.
+  'function resetDecode(){waitKey=true;painted=false;while(q.length)q.shift().close();',
+  ' if(dec){try{dec.close()}catch(x){}dec=null;}}',
+  // Fast-then-back-off: first retry at ~300ms (a handover blip should reconnect before the
+  // driver notices), doubling to a 5s ceiling with jitter (a 30s dead zone should NOT get
+  // hammered at 1Hz — every attempt through the tunnel costs DNS+TLS on a link that is
+  // already dying). attempts resets only after a connection survives 5s, so a flapping link
+  // keeps its backoff instead of resetting it on every doomed "open".
+  'function scheduleReconnect(){if(halted||!wsUrl||reconnectT)return;',
+  ' var delay=Math.min(5000,300*Math.pow(2,attempts))+Math.random()*300;',
+  ' attempts++;',
+  ' reconnectT=setTimeout(function(){reconnectT=null;if(halted)return;connect(wsUrl);},delay);}',
+  // Liveness must NOT be measured in video frames: screenrecord emits nothing at all while the
+  // map is still, so a parked car looks identical to a dead socket. Audio was the original
+  // heartbeat (~50 pkt/s) but AUDIO_SOURCE now defaults to off — which left NO reliable
+  // downstream traffic and this 4s rule reconnecting healthy links on every parked car. The
+  // bridge now sends a 1Hz 0xBB ping (because we announce proto 2 in hello below), so
+  // "no downstream traffic" is a real outage signal again. Against an OLD bridge there are no
+  // pings and this watchdog reconnects like it always did — same behaviour as before, not worse.
+  // Threshold 9s, NOT 4s: through the Cloudflare tunnel a parked page sees benign one-way QUIC
+  // stalls of several seconds about once a minute (bridge-side loopback measured flawless at
+  // the same moment), and a 4s rule turned each one into a full reconnect — lease churn, a
+  // capture restart for EVERY viewer, and the staleness banner — all self-inflicted. 9s rides
+  // the stalls out; a real outage still beats the 8s offline splash by seconds, and the
+  // delivery-based staleness banner tells the driver the truth meanwhile.
+  'function watchLink(){',
+  ' if(!wsUrl||halted)return;',
+  ' if(!ws||ws.readyState>1){scheduleReconnect();return;}',
+  ' if(ws.readyState===1&&openedAt&&Date.now()-openedAt>5000)attempts=0;',
+  ' if(ws.readyState===1&&lastRx&&Date.now()-lastRx>9000){connect(wsUrl);return;}',
+  '}',
+  // Return-from-background. Owner-reported twice: ~10s to recover on resume, even on a good
+  // link. Two culprits, both here: (1) attempts/reconnectT climbed against the HIDDEN
+  // browser's throttling, so the first visible retry inherited a backoff of up to 5.3s and
+  // scheduleReconnect's if(reconnectT)return swallowed the wake nudge entirely; (2) a frozen
+  // tab resumes with a DEAD socket still claiming readyState 1, and the only recycle was the
+  // 9s lastRx watchdog. A visible resume is a human staring at a frozen map in a moving car —
+  // it earns an immediate, clean decision:
+  //   - socket received bytes <2.5s ago (bridge pings at 1Hz, so this is proof of life):
+  //     brief hide — decoder reset + fresh IDR, ~0.5-1s, no reconnect cost. The probe below
+  //     backstops the one lie this can tell (killed-on-hide socket with still-fresh lastRx):
+  //     no byte within 1.6s of resume => it died during the hide => clean connect.
+  //   - anything else (closed, zombie-open, stale): connect NOW, attempts reset — the hidden-
+  //     era backoff says nothing about the link now that the page is visible again.
+  // halted stays sacred: a page superseded by another screen (close 4001) must NEVER
+  // reconnect off a visibility event — only the deliberate {t:"reconnect"} tap clears it.
+  // readyState 0 is left alone: a connect is already in flight; stomping it doubles sockets,
+  // and through the pool a doubled socket makes the allocator 4001 the older one — a phantom
+  // takeover screen.
+  'var wakeProbeT=null;',
+  'function armWakeProbe(){',
+  ' var at=Date.now();',
+  ' if(wakeProbeT)clearTimeout(wakeProbeT);',
+  ' wakeProbeT=setTimeout(function(){wakeProbeT=null;',
+  '  if(halted||!wsUrl)return;',
+  '  if(ws&&ws.readyState===0)return;',
+  '  if(lastRx<at){attempts=0;connect(wsUrl);}',
+  ' },1600);}',
+  'function wakeResume(){',
+  ' if(!wsUrl||halted)return;',
+  ' if(ws&&ws.readyState===0)return;',
+  ' if(ws&&ws.readyState===1&&lastRx&&Date.now()-lastRx<2500){',
+  '  resetDecode();ws.send(JSON.stringify({type:"idr"}));',
+  '  armWakeProbe();',
+  '  return;',
+  ' }',
+  ' attempts=0;',
+  ' if(reconnectT){clearTimeout(reconnectT);reconnectT=null;}',
+  ' connect(wsUrl);',
+  '}',
+  // Generation tag: every socket gets a serial, and every handler refuses to act unless its
+  // socket is still current. Nulling handlers before close() already prevents double delivery
+  // in practice, but a message already dispatched toward a superseded socket costs nothing to
+  // reject twice — and a duplicated AUDIO packet is audible (decoded and scheduled twice =
+  // voice guidance "runs twice"). Belt and braces on top of the handler detach.
+  'var wsGen=0;',
+  'function connect(url){',
+  ' wsUrl=url; if(!homeUrl)homeUrl=url;',
+  // An explicit connect supersedes any scheduled retry and any pending wake probe: a timer
+  // armed BEFORE this call would otherwise fire seconds later and knife the healthy new
+  // socket (this also closes a latent double-connect in the 0xBB uplink-dead path).
+  ' if(reconnectT){clearTimeout(reconnectT);reconnectT=null;}',
+  ' if(wakeProbeT){clearTimeout(wakeProbeT);wakeProbeT=null;}',
+  ' var gen=++wsGen;',
+  ' if(ws){try{ws.onclose=null;ws.onerror=null;ws.onmessage=null;ws.close();}catch(x){}}',
+  ' resetDecode();',
+  ' ws=new WebSocket(url);ws.binaryType="arraybuffer";',
+  ' ws.onopen=function(){if(gen!==wsGen)return;openedAt=Date.now();lastRx=Date.now();',
+  // proto 2 = "I understand 0xBB pings and answer pongs" — the bridge only heartbeats (and
+  // only zombie-reaps) clients that said so, keeping old cached pages on old behaviour.
+  '  ws.send(JSON.stringify({type:"hello",proto:2}));',
+  '  postMessage({t:"link",s:"live"});ensureDec();',
+  '  if(pendingGps){ws.send(JSON.stringify(pendingGps));pendingGps=null;}',
+  ' };',
+  // close 4001 = the allocator superseded this session because the same code opened the drive
+  // page somewhere else. Do NOT auto-reconnect: two pages retaking the session from each other
+  // forever means BOTH stream and BOTH play voice guidance — the "sound runs twice" bug. The
+  // page shows a quiet takeover screen; resuming is a deliberate tap ({t:"reconnect"} below).
+  ' ws.onclose=function(ev){if(gen!==wsGen)return;',
+  '  if(ev.code===4001){halted=true;if(reconnectT){clearTimeout(reconnectT);reconnectT=null;}',
+  '   postMessage({t:"link",s:"superseded"});return;}',
+  // 4002 = idle reclaim (we closed ourselves). Same stand-down as 4001: never auto-reconnect.
+  // Without this, scheduleReconnect raced the halt flag and put the driver back on the SAME
+  // lease within ~300ms — Waze "loaded fine" after the 2-minute counter with no wipe/tour.
+  '  if(ev.code===4002||halted){halted=true;if(reconnectT){clearTimeout(reconnectT);reconnectT=null;}',
+  '   postMessage({t:"link",s:"idle"});return;}',
+  '  postMessage({t:"link",s:"reconnecting",code:ev.code,reason:ev.reason||""});',
+  // Pool-full / no-access (1013/1008) must NOT hammer every ~300ms: each attempt briefly
+  // opens the socket (handshake succeeds, then the allocator refuses), which used to flash
+  // "מתחבר…" over the Hebrew "all devices busy" splash and make the denial unreadable.
+  // Floor the backoff at ~5s so the message stays on screen while we keep retrying.
+  '  if(ev.code===1013||ev.code===1008){',
+  '   if(reconnectT)return;',
+  '   attempts=Math.max(attempts,4);',
+  '   reconnectT=setTimeout(function(){reconnectT=null;if(halted)return;connect(wsUrl);},5000+Math.random()*500);',
+  '   return;}',
+  '  scheduleReconnect();};',
+  ' ws.onerror=function(){if(gen!==wsGen)return;postMessage({t:"link",s:"reconnecting"});scheduleReconnect();};',
+  ' ws.onmessage=function(ev){',
+  '  if(gen!==wsGen)return;',
+  // Text frames are CONTROL from upstream (the allocator pushes the user's volume preference
+  // as JSON on connect and on portal change; the bridge itself sends none). Relay raw to the
+  // main thread — parsing/validation lives there, the worker stays a dumb pipe.
+  '  if(typeof ev.data==="string"){postMessage({t:"ctl",s:ev.data});return;}',
+  '  lastRx=Date.now();',
+  '  var buf=new Uint8Array(ev.data);',
+  // Audio → main thread. Two guards, both about the MAIN thread's queue, not bandwidth:
+  //   pageHidden: the bridge sends Opus continuously — measured 50 pkt/s with 11 of 38848
+  //     packets carrying actual voice — so a hidden tab banked ~50 messages per second in the
+  //     throttled main thread. playAudio() dropped them on arrival for being hidden, but by
+  //     the time the backlog was DELIVERED the page was visible again, so every stale packet
+  //     was decoded and scheduled instead. 20s away = ~1000 decodes to chew through before the
+  //     first touch event could be handled: the "touch dead for 10-20s after background" report.
+  //     The page is silent while hidden by design (see playAudio), so dropping here loses nothing.
+  //   at: arrival stamp, so playAudio can discard anything that waited too long to still be
+  //     useful — covers the packets already queued at the instant of hiding.
+  '  if(buf[0]===0xAA){if(pageHidden)return;',
+  '   postMessage({t:"audio",b:ev.data,at:Date.now()},[ev.data]);return;}',
+  // 0xBB = bridge heartbeat. MUST be answered (the bridge reaps proto2 clients that go
+  // silent) and MUST NOT fall through to the video decoder.
+  // Byte 9 (10-byte bridges) is the server's count of pings IT sent US without hearing
+  // anything back. This closes the one-way-stall freeze the lastRx rule cannot see: when
+  // only the UPLINK dies, pings still arrive (lastRx stays fresh), we still answer them —
+  // but the answers never land, the pool's pong-gate stops feeding video, and the map
+  // freezes forever with both sides believing the link is fine. We ARE answering (this very
+  // handler) yet the counter climbs => our uplink is provably dead => recycle the socket
+  // now; the lease reconnects to the same device and capture restarts with a fresh IDR.
+  // Threshold 8: benign one-way QUIC stalls through the tunnel run multi-second (~once a
+  // minute while parked) and reach ~6 — 8 rides them out, and >8 fires at ~9s, matching the
+  // 9s downlink rule below. Old 9-byte bridges send no counter (length check fails) and this
+  // page falls back to the lastRx rule — skew-safe in both directions.
+  '  if(buf[0]===0xBB){',
+  '   if(ws.readyState===1)ws.send(JSON.stringify({type:"pong",now:Date.now()}));',
+  '   if(buf.length>=10&&buf[9]>8){connect(wsUrl);}',
+  '   return;}',
+  '  var isKey=buf[0]===1;',
+  '  if(waitKey&&!isKey)return;waitKey=false;ensureDec();',
+  '  try{dec.decode(new EncodedVideoChunk({type:isKey?"key":"delta",',
+  '   timestamp:Number(new DataView(ev.data).getBigUint64(1)),data:buf.subarray(9)}));}',
+  '  catch(err){waitKey=true;}',
+  ' };',
+  '}',
+].join('\n');
+
+function connectBridge() {
+  var canvas = $('screen');
+  if (!window.Worker || !canvas.transferControlToOffscreen || !window.VideoDecoder) {
+    pill('pLink', 'bad', 'no WebCodecs/Worker support');
+    $('mode').textContent = 'This browser lacks WebCodecs — video cannot be shown.';
+    return;
+  }
+  canvas.width = videoW; canvas.height = videoH;      // intrinsic size must be set before transfer
+  var off = canvas.transferControlToOffscreen();
+  worker = new Worker(URL.createObjectURL(new Blob([WORKER_SRC], { type: 'text/javascript' })));
+
+  var superseded = false, resumeAt = 0;   // resumeAt: resume->first-frame stopwatch
+  // `denied` (module-level) = allocator deliberately refused us. Stays set across the brief
+  // open→close of each retry so startWakeStages cannot overwrite the Hebrew "all devices
+  // busy" splash with "מתחבר…". Cleared only when a real frame paints.
+  denied = false;
+  // Resume-here tap for the takeover screen: only armed while superseded, so ordinary splash
+  // states (connecting, offline, pool full) are not tappable.
+  $('splash').addEventListener('click', function () {
+    if (!superseded || !worker) return;
+    superseded = false;
+    denied = false;
+    startWakeStages();
+    worker.postMessage({ t: 'reconnect' });
+  });
+
+  // Video-stall badge (Fable #E). The GPS-staleness banner keys on GPS *delivery* age, so it
+  // stays hidden when — as for Diaa — GPS keeps flowing but the VIDEO freezes on a congested
+  // link: the map is stuck yet the banner is silent. This badge fills that gap: if the socket is
+  // up and the map is showing but the worker paints 0 fps for ~3s WHILE DRIVING, say "weak signal"
+  // so the driver knows it's their reception, not a crash. MOTION-GATED (lastKmh>=7) exactly like
+  // the banner — a parked car has a legitimately static map (few/no frames) and must not be nagged.
+  // Recovery is already handled downstack (bridge requests a fresh IDR, present() drops stale
+  // frames); this only narrates the truth and clears itself the moment fps returns.
+  var _stallSec = 0, _stallEl = null;
+  function videoStall(fps) {
+    if (fps > 0) _stallSec = 0; else _stallSec++;
+    var show = _stallSec >= 3 && linkOpen && videoOn && lastKmh >= 7;
+    if (!_stallEl) {
+      if (!show) return;
+      _stallEl = document.createElement('div');
+      _stallEl.textContent = 'אות חלש — מרעננים תמונה';
+      _stallEl.style.cssText = 'position:fixed;top:10px;left:50%;transform:translateX(-50%);z-index:9;'
+        + 'background:rgba(20,20,20,.82);color:#ffd24d;font:600 15px system-ui,-apple-system,sans-serif;'
+        + 'padding:7px 14px;border-radius:16px;pointer-events:none;box-shadow:0 2px 10px rgba(0,0,0,.4)';
+      document.body.appendChild(_stallEl);
+    }
+    _stallEl.style.display = show ? 'block' : 'none';
+  }
+
+  worker.onmessage = function (e) {
+    var d = e.data;
+    if (d.t === 'fps') { pill('pFps', '', d.n + ' fps'); videoStall(d.n); }
+    else if (d.t === 'size') { videoW = d.w; videoH = d.h; }
+    else if (d.t === 'audio') playAudio(d.b, d.at);
+    else if (d.t === 'ctl') {
+      // Upstream JSON control (allocator-injected): volume preference from the phone portal,
+      // and (when the allocator is new enough) an explicit {type:'deny',why} that survives
+      // proxies which strip WebSocket close codes/reasons. Anything unrecognized is ignored —
+      // an old page against a newer allocator must never break.
+      try {
+        var cm = JSON.parse(d.s);
+        if (cm && cm.type === 'vol') setVol(cm.level);
+        else if (cm && cm.type === 'deny') showDenied(cm.why || 'full', '');
+        else if (cm && cm.type === 'handoff' && cm.url) applyHandoff(cm.url, cm.beatMs || 20000);
+      } catch (x) {}
+    }
+    else if (d.t === 'first') {
+      // First real frame of this connection painted — NOW the map is actually on screen.
+      // resume->frame is THE number for the background-return complaint: target p50 < 2s,
+      // p95 < 4.5s. Logged always (readable via remote debug), pill only in dev mode. Also
+      // fires on initial load, where it doubles as boot-to-frame.
+      if (resumeAt) {
+        var rMs = Date.now() - resumeAt;
+        console.log('resume->frame ' + rMs + 'ms');
+        pill('pResume', rMs > 3000 ? 'bad' : 'ok', 'resume ' + (rMs / 1000).toFixed(1) + 's');
+        resumeAt = 0;
+      }
+      denied = false;                     // a real drive started — leave the refusal state
+      clearWakeStages();
+      showVideo(true);
+    }
+    else if (d.t === 'link') {
+      linkOpen = (d.s === 'live');
+      pill('pLink', linkOpen ? 'ok' : 'bad', d.s);
+      if (linkOpen) {
+        clearTimeout(offlineT); offlineT = null;
+        // Socket-up is NOT map-up: after a parked device's snapshot wake the bridge accepts
+        // immediately but the first frame lands ~6s later, and revealing the canvas here
+        // meant a silent black screen for exactly that long (owner: "connected but can't
+        // see the device"). Hold the splash, narrate the wake, and let the worker's first
+        // painted frame (t:'first') do the reveal. A mid-drive blip that never hid the
+        // canvas skips this entirely — the last frame stays up, no splash flash.
+        //
+        // While `denied` (pool full / no access), each retry briefly opens then closes —
+        // starting wake stages here used to wipe "כל המכשירים תפוסים" with "מתחבר…", so the
+        // driver never saw why they were waiting. Keep the refusal splash until a frame paints.
+        if (!videoOn && !denied) startWakeStages();
+        // Jump-to-now: resend the NEWEST fix only, never a replay of the outage backlog —
+        // walking Waze through stale history would announce turns the car already passed.
+        // ts included so the bridge knows how old this fix really is; if the outage also
+        // starved the GPS, the bridge holds position instead of trusting it as fresh.
+        if (prev) {
+          sendCtl({ type: 'gps', lat: prev.lat, lon: prev.lon, speed: prev.speed,
+                    heading: prev.heading, ts: prev.ts, now: Date.now() });
+          lastDelivered = Date.now();
+        }
+      } else if (d.s === 'superseded') {
+        // Another screen took over this drive (allocator close 4001). No auto-reconnect —
+        // two pages stealing the session back and forth means both play voice guidance
+        // ("sound runs twice"). Quiet takeover screen; resume is a deliberate tap.
+        denied = false;
+        clearWakeStages();
+        clearTimeout(offlineT); offlineT = null;
+        showVideo(false);
+        superseded = true;
+        splash('הנסיעה עברה למסך אחר',
+          'ההזרמה כאן הופסקה כדי למנוע קול כפול.<br><b>הקישו כאן כדי להמשיך במסך הזה</b>', true);
+      } else if (d.s === 'idle') {
+        // Idle reclaim closed us (4002). Stay down — refresh starts a NEW lease (golden + tour).
+        denied = false;
+        clearWakeStages();
+        clearTimeout(offlineT); offlineT = null;
+        showVideo(false);
+        if (!idleReleased) {
+          idleReleased = true;
+          splash('ההפעלה הסתיימה',
+            'לא זוהתה פעילות — המכשיר שוחרר.<br><b>רעננו את הדף</b> כדי להתחיל נסיעה חדשה.', true);
+        }
+      } else if (d.code === 1013 || d.code === 1008) {
+        // Deliberate refusals from the allocator, not transient drops — tell the driver what is
+        // actually happening, in Hebrew, immediately. Retries keep running (slower — see the
+        // worker), so "pool full" self-resolves the moment a device frees up.
+        showDenied(d.code === 1008 ? 'auth' : (/device busy/i.test(d.reason) ? 'busy'
+          : (/unhealthy|repair/i.test(d.reason) ? 'repair'
+          : (/drain|closing|maintenance/i.test(d.reason) ? 'drain' : 'full'))), d.reason || '');
+      } else if (!offlineT) {
+        clearWakeStages();
+        // A reconnect takes ~1s. Tearing the canvas down and throwing up the offline splash
+        // for that long turned every backgrounding into a visible outage, so hold the last
+        // frame and only declare it dead if the retries are still failing 8s later.
+        offlineT = setTimeout(function () {
+          offlineT = null;
+          if (linkOpen) return;
+          splash('החיבור נותק', 'מנסים להתחבר מחדש אוטומטית… אם זה נמשך, רענן את הדף.', true);
+          showVideo(false);
+        }, 8000);
+      }
+    }
+  };
+  worker.postMessage({
+    t: 'init', canvas: off,
+    // authQ is empty when the session cookie authenticates — the browser attaches cookies
+    // to a same-origin WS upgrade on its own, so the URL stays credential-free.
+    url: bridgeUrl.replace(/\/$/, '') + '/' + authQ,
+  }, [off]);
+
+  // Coming back to the tab is the moment the socket is most likely already dead — the worker's
+  // own 2s poll would find it eventually, but nudging it here makes the return instant. And force
+  // a FRESH GPS fix: watchPosition is frozen while the page is backgrounded, so without this Waze
+  // sits at the stale pre-hide position (the "arrow too far from the real place" on resume) until
+  // the next natural update lands. maximumAge:0 forbids a cached stale fix.
+  // Keep the worker's view of visibility current. It must know BEFORE the main thread stops
+  // draining messages, so this fires on the hide edge too — not only on resume.
+  function tellWorkerVis() {
+    if (worker) worker.postMessage({ t: 'vis', hidden: !!document.hidden });
+  }
+  document.addEventListener('visibilitychange', tellWorkerVis);
+  tellWorkerVis();
+
+  function wakeResync() {
+    if (idleReleased || superseded) return;   // idle/takeover: refresh (or tap) only — never sneak back
+    resumeAt = Date.now();               // read back in the t:'first' handler below
+    if (worker) worker.postMessage({ t: 'vis', hidden: false });   // ahead of the wake, never after
+    if (worker) worker.postMessage({ t: 'wake' });
+    if (navigator.geolocation) navigator.geolocation.getCurrentPosition(
+      onFix, function () {}, { enableHighAccuracy: true, maximumAge: 0, timeout: 5000 });
+    reviveAudio();   // context/decoder can die in the background — resume or rebuild on return
+  }
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) wakeResync(); });
+  window.addEventListener('pageshow', function () { wakeResync(); });   // fires on bfcache restore too
+
+  // canvas is object-fit:contain, so map client px back through the letterboxing
+  function toDevice(cx, cy) {
+    var r = canvas.getBoundingClientRect();
+    var s = Math.min(r.width / videoW, r.height / videoH);
+    var w = videoW * s, h = videoH * s;
+    return { x: (cx - r.left - (r.width - w) / 2) / w, y: (cy - r.top - (r.height - h) / 2) / h };
+  }
+  // Live pointer stream (down/move/up) — the bridge injects via scrcpy in ~1ms, so
+  // taps land fast and dragging the map follows the finger like a real phone.
+  // MULTI-TOUCH: each concurrent pointer maps to a small stable slot (0..9) that rides along
+  // as `p` — the bridge hands scrcpy a distinct pointer id per slot, and distinct ids are the
+  // entire difference between "pan only" and a real two-finger pinch-zoom. Slots are freed on
+  // up/cancel so they stay small and reusable; e.pointerId itself is unbounded and browser-
+  // specific, which is why it never goes on the wire.
+  var activePtrs = {}, slotBusy = [];      // pointerId -> {slot,x,y,tMove}; slot -> in use
+  function takeSlot() { for (var i = 0; i < 10; i++) if (!slotBusy[i]) { slotBusy[i] = true; return i; } return -1; }
+  canvas.addEventListener('pointerdown', function (e) {
+    // Ghost-tap shield: a tap aimed at the recovery sheet that lands just after it closed
+    // must NOT fall through to the map (verified live: it arrived at Waze as a touch).
+    if (Date.now() - sheetClosedAt < 600) return;
+    var p = toDevice(e.clientX, e.clientY);
+    // Letterbox is DEAD space. The un-clamped coords went to the bridge, which clamps them
+    // to 0..1 — so a palm resting on the pillarbox became an edge tap inside Waze (where the
+    // report button lives). Drags that START on the map may still wander outside; only the
+    // initial touch-down must be on the actual video.
+    if (p.x < 0 || p.x > 1 || p.y < 0 || p.y > 1) return;
+    var slot = takeSlot();
+    if (slot < 0) return;                  // an 11th finger — Android tracks no more either
+    // Per-pointer capture: one element may capture several pointers at once, so finger #2
+    // never steals finger #1's capture. Wrapped because capture can legitimately fail (the
+    // pointer already gone); the up then still arrives via pointerup/cancel below.
+    try { canvas.setPointerCapture(e.pointerId); } catch (x) {}
+    activePtrs[e.pointerId] = { slot: slot, x: p.x, y: p.y, tMove: 0 };
+    sendCtl({ type: 'touch', a: 0, x: p.x, y: p.y, p: slot });
+  });
+  canvas.addEventListener('pointermove', function (e) {
+    var t = activePtrs[e.pointerId];
+    if (!t) return;
+    var now = performance.now();
+    if (now - t.tMove < 16) return;        // ~60 events/s PER FINGER is plenty
+    t.tMove = now;
+    var p = toDevice(e.clientX, e.clientY);
+    t.x = p.x; t.y = p.y;
+    sendCtl({ type: 'touch', a: 2, x: p.x, y: p.y, p: t.slot });
+  });
+  function endTouch(e) {
+    var t = activePtrs[e.pointerId];
+    if (!t) return;
+    delete activePtrs[e.pointerId];
+    slotBusy[t.slot] = false;
+    // pointercancel may carry junk coords — lift the finger where it LAST was, never at a
+    // phantom corner. The up must ALWAYS be sent: a finger the device believes is still down
+    // turns every later one-finger drag into a pinch, breaking all touch after one gesture.
+    var p = (e.type === 'pointerup') ? toDevice(e.clientX, e.clientY) : { x: t.x, y: t.y };
+    sendCtl({ type: 'touch', a: 1, x: p.x, y: p.y, p: t.slot });
+  }
+  canvas.addEventListener('pointerup', endTouch);
+  canvas.addEventListener('pointercancel', endTouch);
+  // Belt and braces: hiding the page mid-gesture (tab switch, screen off) can eat the up
+  // events entirely — lift everything still down while the socket may still be writable.
+  // The bridge carries the same insurance for a socket that is already gone.
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) return;
+    for (var k in activePtrs) {
+      var t = activePtrs[k];
+      slotBusy[t.slot] = false;
+      sendCtl({ type: 'touch', a: 1, x: t.x, y: t.y, p: t.slot });
+    }
+    activePtrs = {};
+  });
+  /* ---- recovery sheet (the whole driver-facing chrome that is left) ----
+     One genuine gap remains that no tap inside the stream can fix: Waze wedged/half-rendered
+     with its process alive — the kiosk watchdog only refocuses/relaunches when Waze LEAVES the
+     foreground, so a frozen foreground Waze needs the bridge's force-stop restart ({type:'app'}).
+     Everything else the old bar did is covered elsewhere (see the HTML comment). Flow is two
+     deliberate taps (🔧 → restart) plus a red confirm state on the restart itself, because it
+     kills active navigation; the sheet closes itself after 15s so it can never squat on the
+     map (8s was measured too short — a reader glancing between road and screen lost the sheet
+     mid-flow, and the follow-up tap fell through to the map; see the ghost-tap shield). */
+  var sheetT = null, sheetClosedAt = 0;
+  function openSheet(on) {
+    if (!on && $('fixSheet').style.display !== 'none') sheetClosedAt = Date.now();
+    $('fixSheet').style.display = on ? 'flex' : 'none';
+    clearTimeout(sheetT); sheetT = null;
+    resetFixWaze();                                // never open (or leave) mid-confirm
+    if (on) armSheetTimeout();
+  }
+  function armSheetTimeout() {
+    clearTimeout(sheetT);
+    sheetT = setTimeout(function () { openSheet(false); }, 15000);
+  }
+  function resetFixWaze() {
+    var b = $('fixWaze');
+    b.className = '';
+    b.innerHTML = '🔄 הפעלה מחדש של Waze<span class="sub">אם המסך נתקע — הניווט הפעיל יתאפס</span>';
+  }
+  $('fixBtn').addEventListener('click', function () {
+    openSheet($('fixSheet').style.display === 'none');
+  });
+  $('fixClose').addEventListener('click', function () { openSheet(false); });
+  $('fixSheet').addEventListener('pointerdown', armSheetTimeout, true);   // interaction keeps it open
+  // Mute toggle: audio-path only, nothing goes to the bridge. While muted the 🔧 button
+  // becomes 🔇 — the sheet is closed most of the time, and a silent page with no visible
+  // reason trains drivers to distrust the guidance; the badge is the honest reminder at
+  // zero extra map pixels. Session-only by design (see the volume model comment).
+  $('muteBtn').addEventListener('click', function () {
+    volMuted = !volMuted;
+    applyVol();
+    $('muteBtn').innerHTML = volMuted
+      ? '🔊 ביטול השתקה<span class="sub">ההנחיות הקוליות יושמעו שוב</span>'
+      : '🔇 השתקת קריינות<span class="sub">ההנחיות הקוליות יושתקו במסך הזה עד לרענון</span>';
+    $('fixBtn').textContent = volMuted ? '🔇' : '🔧';
+  });
+  $('fixWaze').addEventListener('click', function () {
+    var b = $('fixWaze');
+    if (b.className !== 'confirm') {          // first tap arms, second tap (red) executes
+      b.className = 'confirm';
+      b.innerHTML = 'לאשר הפעלה מחדש?<span class="sub">הקשה נוספת תפעיל את Waze מחדש</span>';
+      return;
+    }
+    sendCtl({ type: 'app' });
+    openSheet(false);
+  });
+  // BACK lives in #backBar (always under the stream). data-key buttons elsewhere (dev sheet)
+  // share the same handler. Destinations come from the phone portal or Waze's own keyboard.
+  var keyBtns = document.querySelectorAll('button[data-key]');
+  for (var i = 0; i < keyBtns.length; i++) {
+    (function (b) { b.addEventListener('click', function () { sendCtl({ type: 'key', code: b.dataset.key }); }); })(keyBtns[i]);
+  }
+  function sendTyped() {
+    var v = $('typebox').value.trim();
+    if (!v) return;
+    sendCtl({ type: 'text', text: v });
+    setTimeout(function () { sendCtl({ type: 'key', code: 'KEYCODE_ENTER' }); }, 300);
+    $('typebox').value = '';
+  }
+  $('sendText').addEventListener('click', sendTyped);
+  $('typebox').addEventListener('keydown', function (e) { if (e.key === 'Enter') sendTyped(); });
+}
+
+/* ================= staleness honesty ================= */
+// A frozen map that looks live will let a driver sail past their exit. The moment the
+// position Waze shows is meaningfully old, say so, in the driver's language, with the age
+// counting up — and name the actual culprit (network vs GPS), because the fixes differ:
+// network heals itself, a dead GPS needs a page reload / permission look.
+(function () {
+  var el = $('stale');
+  if (!bridgeUrl) return;                       // GPS-only diagnostics page has its own readouts
+  setInterval(function () {
+    // NEVER-STARTED case, handled BEFORE the motion gate below. That gate keys on lastKmh,
+    // which is itself derived from GPS — so when no fix EVER arrives, speed stays 0, the gate
+    // never opens, and the driver gets a frozen map with no warning at all: precisely the
+    // "looks live but lies" state this banner exists to prevent. A denied permission is not a
+    // parked car and must never be motion-gated. (2026-07-25: a customer drove a whole session
+    // on a static position because the car's location prompt was never granted, and nothing on
+    // screen said so — the HUD line that did know is owner-only.)
+    if (!fixes) {
+      var denied = gpsErrCode === 1 || gpsErrCode === -1;
+      // Anything else (acquiring, timeout, position-unavailable) may still heal, so give it a
+      // grace period rather than crying wolf at every cold start in an underground car park.
+      if (!denied && (!gpsStartedAt || Date.now() - gpsStartedAt < 10000)) {
+        el.style.display = 'none'; return;
+      }
+      el.textContent = gpsErrCode === -1
+        ? 'הדפדפן לא תומך במיקום — לא ניתן לנווט'
+        : denied
+          ? 'אין הרשאת מיקום — רעננו את הדף ואשרו גישה למיקום'
+          : 'אין עדיין אות GPS — המפה לא עוקבת אחריכם';
+      el.className = denied ? 'long wrap' : 'wrap';
+      el.style.display = 'block';
+      return;
+    }
+    var age = lastDelivered ? (Date.now() - lastDelivered) / 1000 : 0;
+    // Motion gate: a stale position only LIES to the driver if the car has moved since it was
+    // delivered. Parked (desk, kerb, red light) the browser legitimately stops producing new
+    // fixes — the position on the map is still correct, and crying "no signal" then trains
+    // drivers to ignore the banner (owner hit exactly this, parked and healthy). lastKmh comes
+    // from the newest LOCAL fix, not the delivered one, so a car that starts rolling during an
+    // outage re-arms the banner on its first local fix even though nothing was delivered.
+    if (!lastDelivered || age < 3.5 || lastKmh < 7) { el.style.display = 'none'; return; }
+    var gpsDead = linkOpen && lastFix && Date.now() - lastFix > 5000;
+    el.textContent = (gpsDead ? 'אין אות GPS' : 'אין קליטה') +
+      ' — המיקום במפה לא מתעדכן כבר ' + Math.round(age) + ' שניות';
+    el.className = age > 15 ? 'long' : '';
+    el.style.display = 'block';
+  }, 1000);
+})();
+
+/* ================= idle reclaim =================
+   A device held by a parked car is a device a real driver cannot have. After a long spell of
+   genuinely zero movement, ask whether anyone is still there; if nobody answers, stand down and
+   let the pool reclaim the device (last client gone -> grace -> wipe -> free, all existing).
+
+   Releasing costs the customer their route — freeing a device restores the golden snapshot — so
+   this is built to fail SAFE, with two independent escapes and one refusal:
+     - ANY movement cancels it, with no tap required. A driver who starts rolling again never has
+       to touch anything, which matters because they are driving.
+     - ANY touch cancels it and resets the clock: someone tapping around in Waze while parked
+       (picking a destination) is present, and present customers keep their device.
+     - NO GPS, NO RECLAIM. If we never got a fix we cannot know they are stationary, and a driver
+       whose location permission is denied is still a driver. Only sessions we KNOW are parked. */
+var IDLE_AFTER_MS = 10 * 60 * 1000;   // zero movement this long -> ask
+var IDLE_GRACE_MS = 2 * 60 * 1000;    // then this long to answer before standing down
+var IDLE_MOVE_M   = 100;              // displacement counting as real movement (parked GPS wanders metres)
+var IDLE_MOVE_KMH = 5;                // ...or any credible road speed
+var idleAnchor = null, idleLastMove = Date.now(), idlePromptAt = 0, idleReleased = false;
+
+function noteMovement(lat, lon, kmh) {
+  if (!idleAnchor) { idleAnchor = { lat: lat, lon: lon }; return; }
+  var d = haversine(idleAnchor.lat, idleAnchor.lon, lat, lon);
+  if (d > IDLE_MOVE_M || kmh >= IDLE_MOVE_KMH) {
+    idleAnchor = { lat: lat, lon: lon };
+    idleLastMove = Date.now();
+    if (idlePromptAt) cancelIdle();        // moving again — dismiss without asking for a tap
+  }
+}
+function cancelIdle() { idlePromptAt = 0; $('idle').style.display = 'none'; }
+function idlePresent() { idleLastMove = Date.now(); cancelIdle(); }   // a human is here
+
+function releaseIdleSession() {
+  idleReleased = true;
+  cancelIdle();
+  // Tell the allocator FIRST: wipe golden now (skip the 5-minute grace). Otherwise a
+  // reconnect — or a refresh before grace ends — lands on the same dirty session and skips
+  // the first-entrance restart that brings the Waze tour back.
+  try {
+    fetch(location.origin + '/lease/release' + (authQ || ''), {
+      method: 'POST', credentials: 'include', keepalive: true,
+    }).catch(function () {});
+  } catch (x) {}
+  if (worker) worker.postMessage({ t: 'halt' });   // stand down; every reconnect path respects it
+  showVideo(false);
+  splash('ההפעלה הסתיימה',
+    'לא זוהתה פעילות — המכשיר שוחרר.<br><b>רעננו את הדף</b> כדי להתחיל נסיעה חדשה.', true);
+}
+
+(function () {
+  if (!bridgeUrl) return;                        // GPS-only diagnostics page owns no device
+  var yes = $('idleYes');
+  if (yes) yes.addEventListener('click', idlePresent);
+  // Any touch anywhere is proof of presence, not just the button — a customer poking at Waze
+  // while parked is using the product.
+  document.addEventListener('pointerdown', function () { if (!idleReleased) idlePresent(); }, true);
+
+  setInterval(function () {
+    if (idleReleased || !linkOpen || !fixes) return;      // see "NO GPS, NO RECLAIM" above
+    var now = Date.now();
+    if (!idlePromptAt) {
+      if (now - idleLastMove >= IDLE_AFTER_MS) { idlePromptAt = now; $('idle').style.display = 'block'; }
+      return;
+    }
+    var left = Math.ceil((IDLE_GRACE_MS - (now - idlePromptAt)) / 1000);
+    if (left <= 0) { releaseIdleSession(); return; }
+    $('idleSub').textContent = 'לא זוהתה תנועה. המכשיר ישוחרר בעוד ' + left + ' שניות';
+  }, 1000);
+})();
+
+/* ================= orientation probe (MEASURE ONLY — changes nothing) =================
+   The Tesla browser reports coords.heading as null, so heading is derived from the chord between
+   two ~1s fixes. That derived bearing is the weak link: at 90km/h a 10m multipath wobble on a 25m
+   baseline swings it ~22 degrees, and the predictor then projects a confident off-route trajectory.
+   But this screen is BOLTED INTO THE CAR, so absolute device yaw IS vehicle heading plus a fixed
+   mounting offset — measurable once from the GPS chord while driving straight. If that data exists
+   it removes the derivation entirely, which beats any amount of filtering.
+   Whether Tesla's Chromium exposes it at all is unknown: the sensor backend only surfaces what the
+   platform wires in, and an MCU that never plumbed the magnetometer will simply never fire. So this
+   PROBES and REPORTS — one summary per session — and nothing acts on the result yet. Expect a miss;
+   the probe is nearly free and the payoff on a hit is the largest single accuracy win available. */
+(function () {
+  if (!bridgeUrl) return;                       // GPS-only diagnostics page owns no session
+  var fired = 0, absFired = 0, alphas = [], sawAbsoluteFlag = null, sensorState = 'not-tried';
+  var t0 = Date.now(), sensor = null, sent = false;
+  function onOri(e, viaAbsoluteEvent) {
+    fired++;
+    if (viaAbsoluteEvent || e.absolute === true) absFired++;
+    if (e.absolute === true || e.absolute === false) sawAbsoluteFlag = e.absolute;
+    if (typeof e.alpha === 'number' && isFinite(e.alpha)) alphas.push(e.alpha);
+  }
+  try { window.addEventListener('deviceorientationabsolute', function (e) { onOri(e, true); }); } catch (x) {}
+  try { window.addEventListener('deviceorientation', function (e) { onOri(e, false); }); } catch (x) {}
+  try {
+    if (window.AbsoluteOrientationSensor) {
+      sensor = new AbsoluteOrientationSensor({ frequency: 5 });
+      // NotReadableError here is the expected "hardware not wired to the browser" answer.
+      sensor.addEventListener('error', function (ev) { sensorState = (ev.error && ev.error.name) || 'error'; });
+      sensor.addEventListener('reading', function () { if (sensorState !== 'reading') sensorState = 'reading'; });
+      sensor.start(); if (sensorState === 'not-tried') sensorState = 'started';
+    } else { sensorState = 'unsupported'; }
+  } catch (x) { sensorState = (x && x.name) || 'threw'; }
+  function report() {
+    if (sent || !linkOpen) return;              // needs the socket; retried below until it is up
+    sent = true;
+    var n = alphas.length, spread = null;
+    if (n > 1) spread = Math.round(Math.max.apply(null, alphas) - Math.min.apply(null, alphas));
+    sendCtl({ type: 'orientprobe', events: fired, absoluteEvents: absFired,
+              absoluteFlag: sawAbsoluteFlag, alphaSamples: n, alphaSpread: spread,
+              alphaLast: n ? Math.round(alphas[n - 1]) : null,
+              sensor: sensorState, secs: Math.round((Date.now() - t0) / 1000) });
+    /* DISPLAY GEOMETRY — the free sharpness lever, and we have never measured it.
+       The canvas is set to the stream's NATIVE size and CSS object-fit:contain lets the GPU do
+       one upscale to the car's screen. That upscale is where map text and road lines lose their
+       edges, and how much they lose depends entirely on the SCALE FACTOR: an exact 2x stays
+       crisp, 1.67x resamples every edge into mush. We stream 720x450 into an unknown canvas, so
+       the factor is unknown and probably not integer. Report the real geometry and we can pick a
+       stream size that divides the display cleanly — same pixels encoded, same bitrate, same
+       CPU, sharper picture. devicePixelRatio matters too: a CSS pixel is not a device pixel. */
+    try {
+      var cv = $('screen');
+      sendCtl({ type: 'displayprobe',
+                cssW: cv ? cv.clientWidth : null, cssH: cv ? cv.clientHeight : null,
+                dpr: window.devicePixelRatio || 1,
+                devW: cv ? Math.round(cv.clientWidth * (window.devicePixelRatio || 1)) : null,
+                devH: cv ? Math.round(cv.clientHeight * (window.devicePixelRatio || 1)) : null,
+                streamW: videoW, streamH: videoH,
+                innerW: window.innerWidth, innerH: window.innerHeight,
+                screenW: (screen && screen.width) || null, screenH: (screen && screen.height) || null });
+    } catch (x) {}
+    try { if (sensor) sensor.stop(); } catch (x) {}
+  }
+  // 60s of driving is enough to tell "never fires" from "fires and tracks the turns".
+  setTimeout(function () {
+    report();
+    var tries = 0;
+    var iv = setInterval(function () { report(); if (sent || ++tries > 10) clearInterval(iv); }, 30000);
+  }, 60000);
+})();
+
+/* ================= boot ================= */
+var videoOn = false;
+function showVideo(on) {
+  videoOn = on;
+  $('screen').style.display = on ? 'block' : 'none';
+  $('backBar').style.display = on ? 'block' : 'none';
+  $('fixBtn').style.display = on ? 'block' : 'none';
+  if (!on) { $('fixSheet').style.display = 'none'; }
+  // Sound button is a diagnostic (beep self-test + status icon) — drivers found it clutter, and
+  // audio already unlocks on ANY first tap (window pointerdown). Owner-only via &dev=1.
+  $('soundBtn').style.display = (on && DEV) ? 'block' : 'none';
+  // bridge mode hides the diagnostics page entirely — drivers get a clean splash instead
+  $('splash').style.display = (!on && bridgeUrl) ? 'flex' : 'none';
+  $('gpsOnly').style.display = (!on && !bridgeUrl) ? 'block' : 'none';
+}
+function splash(msg, hint, isErr) {
+  $('splashMsg').textContent = msg;
+  $('splashHint').innerHTML = hint || '';
+  $('splash').className = isErr ? 'err' : '';
+}
+
+/* Direct remote stream handoff from the allocator.
+   url is wss://pc1-dev1…/?token=lease.v1.… — never contains BRIDGE_TOKEN.
+   Switches the worker + GPS beacons to that public bridge, and starts /lease/beat so the
+   Mac allocator keeps the lease out of grace while we drive off-box. */
+function applyHandoff(url, beatMs) {
+  denied = false;
+  clearWakeStages();
+  try {
+    var u = new URL(url);
+    bridgeUrl = u.protocol.replace(/^http/, 'ws') + '//' + u.host;
+    streamAuthQ = u.search || '';
+  } catch (x) {
+    console.warn('handoff url parse failed', x);
+    return;
+  }
+  if (worker) worker.postMessage({ t: 'handoff', url: url });
+  startLeaseBeat(beatMs || 20000);
+  if (!videoOn) startWakeStages();
+  pill('pLink', 'ok', 'direct');
+}
+
+function startLeaseBeat(ms) {
+  if (leaseBeatT) clearInterval(leaseBeatT);
+  function beat() {
+    try {
+      fetch(location.origin + '/lease/beat' + (authQ || ''), {
+        method: 'POST', credentials: 'include', keepalive: true,
+      }).catch(function () {});
+    } catch (x) {}
+  }
+  beat();
+  leaseBeatT = setInterval(beat, Math.max(5000, ms || 20000));
+}
+
+/* Deliberate allocator refusal (pool full / auth / drain / repair). Sets `denied` so the
+   reconnect's brief "live" open cannot wipe this splash with wake stages — that race was
+   why drivers saw endless "מתחבר…" and never the Hebrew "all devices busy" message. */
+function showDenied(why, _reason) {
+  denied = true;
+  clearWakeStages();
+  clearTimeout(offlineT); offlineT = null;
+  showVideo(false);
+  if (why === 'auth') {
+    splash('אין גישה', 'הקוד לא פעיל או שהמנוי הסתיים. בדקו באזור האישי שלכם.', true);
+  } else if (why === 'busy') {
+    splash('החשבון מחובר ממקום אחר', 'סגרו את החיבור השני — מתחברים אוטומטית…', true);
+  } else if (why === 'repair') {
+    splash('המכשיר בתיקון כרגע', 'ממשיכים לנסות אוטומטית — בדרך כלל חוזר תוך דקה.', true);
+  } else if (why === 'drain') {
+    splash('תחזוקה קצרה', 'המערכת מתעדכנת — נסו שוב בעוד כמה דקות. מתחברים אוטומטית…', true);
+  } else {
+    splash('כל המכשירים תפוסים כרגע',
+      'ממשיכים לנסות אוטומטית — בדרך כלל מתפנה תוך דקות ספורות.<br>' +
+      'נמשך יותר מדי? בדקו שהמחשב בבית דלוק ומחובר לאינטרנט.', true);
+  }
+}
+
+/* Wake narration: the link is up but no frame has painted yet. On the fast path (device
+   already awake) the first frame lands in well under a second, so the driver never sees more
+   than the plain "מתחבר…" splash. On a snapshot wake (~6s) the stages below tell the truth
+   about what the wait IS, instead of a generic spinner that reads as a hang. Time-staged
+   hints, deliberately NOT a progress bar — there is no real percentage to track, and a fake
+   one erodes trust the moment it stalls. */
+var wakeT = [];
+function clearWakeStages() { while (wakeT.length) clearTimeout(wakeT.pop()); }
+function startWakeStages() {
+  if (denied) return;          // never overwrite a deliberate refusal splash
+  clearWakeStages();
+  splash('מתחבר ל־Waze…', '');
+  wakeT.push(setTimeout(function () {
+    splash('מפעילים את המכשיר…', 'המכשיר היה בהמתנה — ההפעלה אורכת כמה שניות');
+  }, 1500));
+  wakeT.push(setTimeout(function () {
+    splash('מכינים את Waze…', 'כמעט שם…');
+  }, 5000));
+  wakeT.push(setTimeout(function () {
+    splash('זה לוקח יותר זמן מהרגיל', 'ממשיכים לנסות אוטומטית. אם זה נמשך — רעננו את הדף');
+  }, 20000));
+}
+
+showVideo(false);                                // GPS readout is the default view
+if (bridgeUrl) {
+  $('mode').textContent = 'Connecting to bridge: ' + bridgeUrl;
+  $('start').style.display = 'none';             // car page should just work, no tapping
+  pill('pLink', '', 'connecting…');
+  startGps();
+  connectBridge();
+} else {
+  $('mode').textContent = 'GPS-only mode — add ?bridge=wss://… to stream Waze.';
+  // Geolocation needs a user gesture on some builds, so gate it behind START.
+  $('start').addEventListener('click', function () {
+    $('start').disabled = true;
+    $('start').textContent = 'READING GPS…';
+    startGps();
+  });
+}
+</script>
+</body>
+</html>
